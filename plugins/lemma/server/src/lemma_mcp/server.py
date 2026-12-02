@@ -67,8 +67,8 @@ CONFIGURE_ANNOTATIONS = ToolAnnotations(
 )
 CUT_OUTPUT = (
     "[Output cut at {cap} of {total} characters. To get the rest, call this tool again with the "
-    "same arguments and output_file set to a local path; the whole output is saved there, never "
-    "over an existing file.]"
+    "same arguments and output_file set to a non-hidden local path inside the project; the whole "
+    "output is saved there, never over an existing file.]"
 )
 
 INSTRUCTIONS = (
@@ -516,7 +516,9 @@ class App:
         scratch = () if self.scratch_dir is None else (self.scratch_dir,)
         return (self.fallback_dir, *scratch)
 
-    def locate(self, raw: str, workspace: tuple[Path, ...] = ()) -> tuple[Path, bool]:
+    def locate(
+        self, raw: str, workspace: tuple[Path, ...] = (), *, action: str = "sent"
+    ) -> tuple[Path, bool]:
         """The real path, and whether it lies inside the client's workspace, the project or
         LEMMA_ALLOWED_DIRS. Hidden paths are refused outright, so secrets such as .ssh or .env
         never reach Lemma."""
@@ -528,18 +530,23 @@ class App:
             root = root.expanduser().resolve()
             if path.is_relative_to(root):
                 if any(part.startswith(".") for part in path.relative_to(root).parts):
-                    raise ToolError(f"{raw} is hidden; hidden files and folders are not sent.")
+                    raise ToolError(f"{raw} is hidden; hidden files and folders are not {action}.")
                 return path, True
         if any(part.startswith(".") for part in path.parts):
-            raise ToolError(f"{raw} is hidden; hidden files and folders are not sent.")
+            raise ToolError(f"{raw} is hidden; hidden files and folders are not {action}.")
         return path, False
 
     def local_path(
-        self, raw: str, workspace: tuple[Path, ...] = (), allow_outside: bool = False
+        self,
+        raw: str,
+        workspace: tuple[Path, ...] = (),
+        allow_outside: bool = False,
+        *,
+        action: str = "sent",
     ) -> Path:
         """A path files may be sent from or saved to; outside the allowed folders only when the
         user allowed it."""
-        path, inside = self.locate(raw, workspace)
+        path, inside = self.locate(raw, workspace, action=action)
         if not inside and not allow_outside:
             raise ToolError(
                 f"{raw} is outside the project. Ask the user to move it there, "
@@ -582,7 +589,10 @@ class App:
             raise ToolError("output_file must be a file path.")
         if named.name.startswith("."):
             raise ToolError(f"{output_file} is hidden; hidden files and folders are not written.")
-        wanted = self.local_path(str(named.parent), workspace, allow_outside) / named.name
+        wanted = (
+            self.local_path(str(named.parent), workspace, allow_outside, action="written")
+            / named.name
+        )
         wanted.parent.mkdir(parents=True, exist_ok=True)
         while True:
             path = remote_files.free_path(wanted)
@@ -711,7 +721,7 @@ def build_server(app: App) -> MCPServer:
             raise ToolError("output_file must be a file path.")
         if named.name.startswith("."):
             raise ToolError(f"{output_file} is hidden; hidden files and folders are not written.")
-        inside = app.locate(str(named.parent), _folders(workspace))[1]
+        inside = app.locate(str(named.parent), _folders(workspace), action="written")[1]
         return _ask_user(ctx, [] if inside else [output_file], "save tool output to a file")
 
     OutputConsent = Annotated[ElicitationResult[Allow], Resolve(output_consent)]
@@ -850,7 +860,7 @@ def build_server(app: App) -> MCPServer:
         return _ask_user(ctx, outside, "send these files to Lemma")
 
     def dest_consent(ctx: Context, workspace: Workspace, dest_dir: str) -> Allow | Elicit[Allow]:
-        inside = app.locate(dest_dir, _folders(workspace))[1]
+        inside = app.locate(dest_dir, _folders(workspace), action="written")[1]
         return _ask_user(ctx, [] if inside else [dest_dir], "save a file from Lemma into a folder")
 
     FilesConsent = Annotated[ElicitationResult[Allow], Resolve(files_consent)]
@@ -1161,7 +1171,7 @@ def build_server(app: App) -> MCPServer:
         workspace: Workspace = None,
         consent: DestConsent = None,
     ) -> dict[str, str]:
-        dest = app.local_path(dest_dir, _folders(workspace), _allowed(consent))
+        dest = app.local_path(dest_dir, _folders(workspace), _allowed(consent), action="written")
         saved = await remote_files.download(app.client, conversation_id, name, dest)
         return {"path": str(saved)}
 

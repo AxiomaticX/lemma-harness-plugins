@@ -1579,3 +1579,11 @@ def test_session_start_hook_points_to_executable_check_uv():
     (hook,) = entry["hooks"]
     assert hook["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/check-uv"'
     assert os.access(plugin / "scripts" / "check-uv", os.X_OK)
+
+
+async def test_hidden_parent_folder_for_output_file_says_not_written(app: App, api):
+    with pytest.raises(ToolError, match="not written"):
+        await build_server(app).call_tool(
+            "read_conversation", {"conversation_id": "c1", "output_file": ".tmp/plan.json"}
+        )
+    assert not api.calls

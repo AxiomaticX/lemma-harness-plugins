@@ -158,7 +158,8 @@ wait for the current run first, or start a new session.
 `read_conversation`, `find_conversations`, `list_conversations`, `get_plan`, `get_result` and
 `wait_for_result` hold their output to a cap the user sets. A longer result comes back cut, with a
 note at the end. To get the rest, call the same tool again with the same arguments and
-`output_file` set to a local path, then read that file.
+`output_file` set to a non-hidden local path (hidden files and folders such as `.tmp/` are
+refused), then read that file.
 
 ## Bring results back
 
