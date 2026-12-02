@@ -12,6 +12,7 @@ from ..errors import LemmaError, NotFoundError
 from . import LemmaClient
 
 TRANSFER_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
+DOWNLOAD_RETRY_DELAY_SECONDS = 0.25
 CHUNK_BYTES = 1 << 20
 
 
@@ -89,35 +90,55 @@ async def notebooks(client: LemmaClient, conversation_id: str) -> set[str]:
     return set(response.json().get("files") or [])
 
 
+def _retryable_download(error: httpx.HTTPError) -> bool:
+    if isinstance(error, httpx.TransportError):
+        return True
+    if isinstance(error, httpx.HTTPStatusError):
+        if error.response.is_server_error:
+            return True
+        return "requeststate" in error.response.text.lower()
+    return False
+
+
 async def download(client: LemmaClient, conversation_id: str, name: str, dest_dir: Path) -> Path:
     """Save the session's file named ``name`` (or with that id) into ``dest_dir``."""
-    files = await list_files(client, conversation_id)
-    matches = [f for f in files if name in (f.id, f.name)]
-    if not matches:
-        raise NotFoundError(f"The session has no file named {name}.")
-    if len(matches) > 1:
-        ids = ", ".join(f.id for f in matches)
-        raise LemmaError(f"More than one file is named {name}; pass one of these ids: {ids}.")
-    remote = matches[0]
-    if not remote.download_url:
-        raise LemmaError(f"{remote.name} is not ready to download yet.")
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    target = free_path(dest_dir / Path(remote.name).name)
-    partial = target.with_name(target.name + ".part")
-    try:
-        async with (
-            httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, follow_redirects=True) as storage,
-            storage.stream("GET", remote.download_url) as response,
-        ):
-            response.raise_for_status()
-            with partial.open("wb") as out:
-                async for chunk in response.aiter_bytes():
-                    out.write(chunk)
-    except (OSError, httpx.HTTPError) as e:
-        partial.unlink(missing_ok=True)
-        raise LemmaError(f"Downloading {remote.name} failed: {_reason(e)}") from e
-    partial.rename(target)
-    return target
+    for attempt in range(2):
+        files = await list_files(client, conversation_id)
+        matches = [f for f in files if name in (f.id, f.name)]
+        if not matches:
+            raise NotFoundError(f"The session has no file named {name}.")
+        if len(matches) > 1:
+            ids = ", ".join(f.id for f in matches)
+            raise LemmaError(f"More than one file is named {name}; pass one of these ids: {ids}.")
+        remote = matches[0]
+        if not remote.download_url:
+            raise LemmaError(f"{remote.name} is not ready to download yet.")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        target = free_path(dest_dir / Path(remote.name).name)
+        partial = target.with_name(target.name + ".part")
+        try:
+            async with (
+                httpx.AsyncClient(timeout=TRANSFER_TIMEOUT, follow_redirects=True) as storage,
+                storage.stream("GET", remote.download_url) as response,
+            ):
+                if response.is_error:
+                    await response.aread()
+                response.raise_for_status()
+                with partial.open("wb") as out:
+                    async for chunk in response.aiter_bytes():
+                        out.write(chunk)
+        except httpx.HTTPError as e:
+            partial.unlink(missing_ok=True)
+            if attempt == 0 and _retryable_download(e):
+                await asyncio.sleep(DOWNLOAD_RETRY_DELAY_SECONDS)
+                continue
+            raise LemmaError(f"Downloading {remote.name} failed: {_reason(e)}") from e
+        except OSError as e:
+            partial.unlink(missing_ok=True)
+            raise LemmaError(f"Downloading {remote.name} failed: {_reason(e)}") from e
+        partial.rename(target)
+        return target
+    raise AssertionError("unreachable")
 
 
 def _reason(error: Exception) -> str:

@@ -174,3 +174,29 @@ async def test_an_unknown_file_is_not_found(client: LemmaClient, api, tmp_path):
 
     with pytest.raises(NotFoundError):
         await files.download(client, "c1", "nothing.csv", tmp_path)
+
+
+async def test_a_download_retries_once_with_a_fresh_link_on_request_state_error(
+    client: LemmaClient, api, tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(files, "DOWNLOAD_RETRY_DELAY_SECONDS", 0)
+    api.get(CONVERSATION).mock(
+        side_effect=[
+            _conversation_files(
+                {"id": "f9", "name": "fit.png", "download_url": "https://storage.test/stale"}
+            ),
+            _conversation_files(
+                {"id": "f9", "name": "fit.png", "download_url": "https://storage.test/fresh"}
+            ),
+        ]
+    )
+    api.get("https://storage.test/stale").mock(
+        return_value=httpx.Response(400, text="Invalid or expired requestState")
+    )
+    api.get("https://storage.test/fresh").mock(
+        return_value=httpx.Response(200, content=b"png-bytes")
+    )
+
+    saved = await files.download(client, "c1", "fit.png", tmp_path)
+
+    assert saved.read_bytes() == b"png-bytes"
