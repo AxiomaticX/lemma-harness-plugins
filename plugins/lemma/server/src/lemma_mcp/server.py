@@ -1315,9 +1315,14 @@ def build_server(app: App) -> MCPServer:
             )
 
     @tool(annotations=IDEMPOTENT_WRITE)
-    async def login() -> str:
-        """Sign in to Lemma in the browser. Other tools do this on first use."""
-        await app.client.session.refresh()
+    async def login(callback_url: str | None = None) -> str:
+        """Sign in to Lemma in the browser. Other tools do this on first use. Over SSH, open the
+        sign-in link in a local browser, copy the redirected 127.0.0.1 callback URL from the
+        address bar, and pass it as callback_url to finish sign-in."""
+        if callback_url is not None:
+            await app.client.session.complete_login_from_url(callback_url)
+        else:
+            await app.client.session.refresh()
         return f"Signed in to Lemma ({app.target.name})."
 
     @tool(annotations=LOGOUT_ANNOTATIONS)

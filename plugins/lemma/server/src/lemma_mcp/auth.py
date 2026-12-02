@@ -5,6 +5,8 @@ import base64
 import contextlib
 import hashlib
 import html
+import json
+import os
 import secrets
 import time
 import webbrowser
@@ -17,8 +19,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 import keyring
 from filelock import AsyncFileLock
+from keyring.errors import KeyringError
 
-from .config import Target
+from .config import Target, write_json_atomic
 from .errors import LemmaError, NotLoggedInError
 
 KEYRING_SERVICE = "axiomatic-lemma"
@@ -106,6 +109,20 @@ class CallbackListener:
         finally:
             writer.close()
 
+    def submit_callback_url(self, callback_url: str) -> None:
+        """Complete sign-in from a redirected callback URL pasted by the user (e.g. over SSH)."""
+        target = urlsplit(callback_url.strip())
+        query = {k: v[0] for k, v in parse_qs(target.query).items()}
+        if query.get("state") != self._state:
+            raise NotLoggedInError("The callback URL did not match the pending sign-in.")
+        if "error" in query:
+            detail = query.get("error_description") or query["error"]
+            self._settle(error=NotLoggedInError(f"Lemma sign-in failed: {detail}"))
+            return
+        if "code" not in query:
+            raise NotLoggedInError("No authorization code was found in that callback URL.")
+        self._settle(code=query["code"])
+
     def _settle(self, *, code: str | None = None, error: Exception | None = None) -> None:
         if self._code.done():
             return
@@ -127,24 +144,41 @@ class CallbackListener:
 
 
 class TokenStore:
-    """The refresh token in the OS keychain, under the target's name."""
+    """The refresh token in the OS keychain, with a private file fallback without a keychain."""
 
     def __init__(self, target: Target, data_dir: Path) -> None:
         self._account = target.name
+        self._fallback = data_dir / f"token-{target.name}.json"
         data_dir.mkdir(parents=True, exist_ok=True)
         self.lock = AsyncFileLock(
             data_dir / f"auth-{target.name}.lock", timeout=LOCK_TIMEOUT_SECONDS
         )
 
     def get(self) -> str | None:
-        return keyring.get_password(KEYRING_SERVICE, self._account)
+        try:
+            stored = keyring.get_password(KEYRING_SERVICE, self._account)
+        except KeyringError:
+            stored = None
+        if stored is not None:
+            return stored
+        try:
+            loaded = json.loads(self._fallback.read_text(encoding="utf-8"))
+            return loaded.get("refresh_token") if isinstance(loaded, dict) else None
+        except (OSError, ValueError):
+            return None
 
     def set(self, refresh_token: str) -> None:
-        keyring.set_password(KEYRING_SERVICE, self._account, refresh_token)
+        try:
+            keyring.set_password(KEYRING_SERVICE, self._account, refresh_token)
+            self._fallback.unlink(missing_ok=True)
+        except KeyringError:
+            write_json_atomic(self._fallback, {"refresh_token": refresh_token})
 
     def clear(self) -> None:
-        if self.get() is not None:
-            keyring.delete_password(KEYRING_SERVICE, self._account)
+        self._fallback.unlink(missing_ok=True)
+        with contextlib.suppress(KeyringError):
+            if keyring.get_password(KEYRING_SERVICE, self._account) is not None:
+                keyring.delete_password(KEYRING_SERVICE, self._account)
 
 
 @dataclass
@@ -156,6 +190,13 @@ class _AccessToken:
         return time.monotonic() < self.expires_at - REFRESH_MARGIN_SECONDS
 
 
+def _default_open_browser(url: str) -> bool:
+    # Over SSH, a local browser cannot reach this host's 127.0.0.1 callback directly.
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return False
+    return webbrowser.open(url)
+
+
 class Session:
     """Hands out a current access token, signing in or refreshing as needed."""
 
@@ -165,7 +206,7 @@ class Session:
         data_dir: Path,
         *,
         interactive: bool = True,
-        open_browser: Callable[[str], bool] = webbrowser.open,
+        open_browser: Callable[[str], bool] = _default_open_browser,
         http: httpx.AsyncClient | None = None,
     ) -> None:
         self.target = target
@@ -176,6 +217,7 @@ class Session:
         self._token: _AccessToken | None = None
         self._mutex = asyncio.Lock()
         self._pending_login: asyncio.Task[None] | None = None
+        self._pending_listener: CallbackListener | None = None
 
     async def access_token(self) -> str:
         if self._token is not None and self._token.fresh():
@@ -211,13 +253,29 @@ class Session:
         """Sign in through the browser. Without one, raises with the URL and keeps listening."""
         self._require_client()
         if self._pending_login is None or self._pending_login.done():
-            url, complete = await self._begin_login()
+            url, listener, complete = await self._begin_login()
+            self._pending_listener = listener
             self._pending_login = asyncio.create_task(complete)
             if not self._open_browser(url):
                 raise NotLoggedInError(
                     f"Sign in to Lemma by opening this link in a browser: {url} "
-                    "Then call the tool again."
+                    "Then call the tool again. Over SSH, if the browser lands on an unreachable "
+                    "127.0.0.1 callback page, copy that full URL from your browser's address bar "
+                    "and pass it to login(callback_url=...)."
                 )
+        await self._pending_login
+
+    async def complete_login_from_url(self, callback_url: str) -> None:
+        """Finish a pending sign-in from the redirected callback URL (for SSH / remote hosts)."""
+        if (
+            self._pending_listener is None
+            or self._pending_login is None
+            or self._pending_login.done()
+        ):
+            raise NotLoggedInError(
+                "No sign-in is waiting for a callback URL. Call login first to get the link."
+            )
+        self._pending_listener.submit_callback_url(callback_url)
         await self._pending_login
 
     async def logout(self) -> None:
@@ -231,7 +289,7 @@ class Session:
                     json={"client_id": self.target.client_id, "token": refresh_token},
                 )
 
-    async def _begin_login(self) -> tuple[str, Coroutine[Any, Any, None]]:
+    async def _begin_login(self) -> tuple[str, CallbackListener, Coroutine[Any, Any, None]]:
         verifier, challenge = pkce_pair()
         state = secrets.token_urlsafe(24)
         listener = CallbackListener(state)
@@ -248,13 +306,15 @@ class Session:
                 "code_challenge_method": "S256",
             }
         )
-        return url, self._complete_login(listener, verifier)
+        return url, listener, self._complete_login(listener, verifier)
 
     async def _complete_login(self, listener: CallbackListener, verifier: str) -> None:
         try:
             code = await listener.code(LOGIN_TIMEOUT_SECONDS)
         finally:
             await listener.close()
+            if self._pending_listener is listener:
+                self._pending_listener = None
         response = await self._http.post(
             self._token_url,
             data={

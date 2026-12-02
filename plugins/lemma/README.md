@@ -215,6 +215,11 @@ Nothing else is sent anywhere.
 **The browser didn't open for sign-in.** Claude shows a sign-in link instead. Open it, sign in,
 and tell Claude to try again.
 
+**Signing in over SSH.** Open the sign-in link Claude shows in your local browser. After sign-in,
+your browser redirects to an unreachable `http://127.0.0.1:47815/callback?...` page — copy that
+full URL from the address bar and paste it to Claude so it can finish sign-in with `login`.
+Alternatively, forward the callback port when connecting (`ssh -L 47815:127.0.0.1:47815 <host>`).
+
 **Sign-in fails to complete.** Sign-in receives the browser's redirect on `127.0.0.1`, on the
 first free port of 47815, 47816, and 47817. Check that another program is not using all three
 and that a firewall is not blocking local connections.

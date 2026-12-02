@@ -182,4 +182,6 @@ When the user asks to see a session, call `open_in_browser` with its id. If it r
 
 The first call that needs Lemma opens the browser to sign in, and the sign-in is remembered
 across sessions. If no browser can be opened, the tool returns a link: show it to the user, and
-call the tool again once they have signed in. `logout` signs out.
+call the tool again once they have signed in. Over SSH, if their local browser redirects to an
+unreachable `127.0.0.1` callback URL, ask them to paste that URL and pass it to
+`login(callback_url=...)`. `logout` signs out.
