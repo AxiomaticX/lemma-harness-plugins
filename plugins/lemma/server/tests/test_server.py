@@ -1581,6 +1581,40 @@ def test_session_start_hook_points_to_executable_check_uv():
     assert os.access(plugin / "scripts" / "check-uv", os.X_OK)
 
 
+async def test_remembering_an_outside_download_folder_skips_future_prompts_and_persists(
+    app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    outside = _beside(tmp_path, "downloads")
+    settings_dir = tmp_path / "settings"
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(
+            200,
+            json={"files": [{"id": "f1", "name": "fit.png", "download_url": "https://s/fit.png"}]},
+        )
+    )
+    api.get("https://s/fit.png").mock(return_value=httpx.Response(200, content=b"png"))
+    asked: list[str] = []
+
+    async def elicit(_context, params):
+        asked.append(params.message)
+        return ElicitResult(action="accept", content={"allow": True, "remember": True})
+
+    configured = replace(app, settings_dir=settings_dir)
+    async with Client(build_server(configured), elicitation_callback=elicit) as client:
+        first = await client.call_tool(
+            "download_file", {"conversation_id": "c1", "name": "fit.png", "dest_dir": str(outside)}
+        )
+        second = await client.call_tool(
+            "download_file", {"conversation_id": "c1", "name": "fit.png", "dest_dir": str(outside)}
+        )
+
+    assert not first.is_error and not second.is_error
+    assert len(asked) == 1
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(settings_dir))
+    monkeypatch.delenv("LEMMA_ALLOWED_DIRS", raising=False)
+    assert outside.resolve() in App.from_env().allowed_dirs
+
+
 async def test_hidden_parent_folder_for_output_file_says_not_written(app: App, api):
     with pytest.raises(ToolError, match="not written"):
         await build_server(app).call_tool(

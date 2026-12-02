@@ -342,7 +342,11 @@ class App:
         project = os.environ.get("CLAUDE_PROJECT_DIR")
         plugin_data = os.environ.get("PLUGIN_DATA")
         settings_dir = data_dir()
-        saved = load_settings(settings_dir) if antigravity else {}
+        all_saved = load_settings(settings_dir)
+        saved = all_saved if antigravity else {}
+        saved_allowed = [
+            Path(p) for p in all_saved.get("allowed_dirs", []) if isinstance(p, str) and p
+        ]
         typed_model = os.environ.get("LEMMA_DEFAULT_MODEL") or saved.get("default_model") or ""
         typed_machine = (
             os.environ.get("LEMMA_DEFAULT_MACHINE") or saved.get("default_machine") or ""
@@ -376,7 +380,14 @@ class App:
                 os.environ.get("LEMMA_MAX_TOOL_OUTPUT_CHARS") or saved.get("max_tool_output_chars")
             ),
             allowed_dirs=tuple(
-                Path(p) for p in os.environ.get("LEMMA_ALLOWED_DIRS", "").split(os.pathsep) if p
+                [
+                    *(
+                        Path(p)
+                        for p in os.environ.get("LEMMA_ALLOWED_DIRS", "").split(os.pathsep)
+                        if p
+                    ),
+                    *saved_allowed,
+                ]
             ),
             antigravity=antigravity,
             settings_dir=settings_dir,
@@ -516,6 +527,19 @@ class App:
         scratch = () if self.scratch_dir is None else (self.scratch_dir,)
         return (self.fallback_dir, *scratch)
 
+    def remember_allowed_dir(self, folder: Path) -> None:
+        """Remember a user-approved outside folder for this and future sessions."""
+        resolved = folder.expanduser().resolve()
+        if resolved not in [p.expanduser().resolve() for p in self.allowed_dirs]:
+            self.allowed_dirs = (*self.allowed_dirs, resolved)
+        if self.settings_dir is not None:
+            stored = load_settings(self.settings_dir).get("allowed_dirs")
+            existing = (
+                [p for p in stored if isinstance(p, str) and p] if isinstance(stored, list) else []
+            )
+            if str(resolved) not in existing:
+                save_settings(self.settings_dir, {"allowed_dirs": [*existing, str(resolved)]})
+
     def locate(
         self, raw: str, workspace: tuple[Path, ...] = (), *, action: str = "sent"
     ) -> tuple[Path, bool]:
@@ -608,6 +632,10 @@ class Allow(BaseModel):
     allow: bool = Field(description="Allow it")
 
 
+class AllowPath(Allow):
+    remember: bool = Field(default=False, description="Remember this folder for future calls")
+
+
 def _declares(ctx: Context, capability: Literal["roots", "elicitation"]) -> bool:
     """Whether the client can answer a roots request, or show the user a form."""
     try:
@@ -647,17 +675,23 @@ def _folders(workspace: ListRootsResult) -> tuple[Path, ...]:
     return tuple(Path(url2pathname(uri.path)) for uri in uris if uri.scheme == "file")
 
 
-def _ask_user(ctx: Context, outside: list[str], doing: str) -> Allow | Elicit[Allow]:
+def _ask_user(ctx: Context, outside: list[str], doing: str) -> AllowPath | Elicit[AllowPath]:
     """Have the user, not the agent, allow paths outside the allowed folders."""
     if not outside:
-        return Allow(allow=True)
+        return AllowPath(allow=True)
     listed = ", ".join(outside)
     if not _declares(ctx, "elicitation"):
         raise ToolError(
             f"{listed} is outside the project. Ask the user to move it there, "
             "or to add its folder to LEMMA_ALLOWED_DIRS."
         )
-    return Elicit(f"The agent wants to {doing}, outside the project: {listed}. Allow it?", Allow)
+    return Elicit(
+        f"The agent wants to {doing}, outside the project: {listed}. Allow it?", AllowPath
+    )
+
+
+def _should_remember(consent: ElicitationResult[AllowPath]) -> bool:
+    return isinstance(consent, AcceptedElicitation) and consent.data.allow and consent.data.remember
 
 
 def _is_allowed(consent: ElicitationResult[Allow]) -> bool:
@@ -713,9 +747,9 @@ def build_server(app: App) -> MCPServer:
 
     def output_consent(
         ctx: Context, workspace: OutputWorkspace, output_file: str | None = None
-    ) -> Allow | Elicit[Allow]:
+    ) -> AllowPath | Elicit[AllowPath]:
         if output_file is None:
-            return Allow(allow=True)
+            return AllowPath(allow=True)
         named = Path(output_file)
         if not named.name:
             raise ToolError("output_file must be a file path.")
@@ -724,7 +758,7 @@ def build_server(app: App) -> MCPServer:
         inside = app.locate(str(named.parent), _folders(workspace), action="written")[1]
         return _ask_user(ctx, [] if inside else [output_file], "save tool output to a file")
 
-    OutputConsent = Annotated[ElicitationResult[Allow], Resolve(output_consent)]
+    OutputConsent = Annotated[ElicitationResult[AllowPath], Resolve(output_consent)]
 
     def tool(
         *,
@@ -760,6 +794,12 @@ def build_server(app: App) -> MCPServer:
                 if output_file is not None and not output_file.strip():
                     raise ToolError("output_file must be a file path.")
                 allow, folders = _allowed(consent), _folders(workspace)
+                if output_file is not None and _should_remember(consent):
+                    parent, inside = app.locate(
+                        str(Path(output_file).parent), folders, action="written"
+                    )
+                    if not inside:
+                        app.remember_allowed_dir(parent)
                 return app.fit(await reported(fn, *args, **kwargs), output_file, folders, allow)
 
             signature = inspect.signature(fn)
@@ -854,17 +894,19 @@ def build_server(app: App) -> MCPServer:
 
     def files_consent(
         ctx: Context, workspace: FilesWorkspace, files: list[str] | None = None
-    ) -> Allow | Elicit[Allow]:
+    ) -> AllowPath | Elicit[AllowPath]:
         folders = _folders(workspace)
         outside = [f for f in files or [] if not app.locate(f, folders)[1]]
         return _ask_user(ctx, outside, "send these files to Lemma")
 
-    def dest_consent(ctx: Context, workspace: Workspace, dest_dir: str) -> Allow | Elicit[Allow]:
+    def dest_consent(
+        ctx: Context, workspace: Workspace, dest_dir: str
+    ) -> AllowPath | Elicit[AllowPath]:
         inside = app.locate(dest_dir, _folders(workspace), action="written")[1]
         return _ask_user(ctx, [] if inside else [dest_dir], "save a file from Lemma into a folder")
 
-    FilesConsent = Annotated[ElicitationResult[Allow], Resolve(files_consent)]
-    DestConsent = Annotated[ElicitationResult[Allow], Resolve(dest_consent)]
+    FilesConsent = Annotated[ElicitationResult[AllowPath], Resolve(files_consent)]
+    DestConsent = Annotated[ElicitationResult[AllowPath], Resolve(dest_consent)]
 
     async def _existing_plan(conversation_id: Id) -> dict[str, Any] | None:
         async def fetch() -> dict[str, Any] | None:
@@ -916,10 +958,15 @@ def build_server(app: App) -> MCPServer:
         files: list[str] | None,
         settings: dict[str, Any],
         workspace: ListRootsResult,
-        consent: ElicitationResult[Allow],
+        consent: ElicitationResult[AllowPath],
     ) -> str:
         allow, folders = _allowed(consent), _folders(workspace)
+        located = [app.locate(p, folders) for p in files or []]
         paths = [app.local_path(p, folders, allow) for p in files or []]
+        if _should_remember(consent):
+            for path, inside in located:
+                if not inside:
+                    app.remember_allowed_dir(path.parent)
         file_ids = await remote_files.upload(app.client, paths) if paths else []
         chosen = {key: value for key, value in settings.items() if value is not None}
         return await runs.send(app.client, conversation_id, content, file_ids, chosen)
@@ -1171,7 +1218,15 @@ def build_server(app: App) -> MCPServer:
         workspace: Workspace = None,
         consent: DestConsent = None,
     ) -> dict[str, str]:
-        dest = app.local_path(dest_dir, _folders(workspace), _allowed(consent), action="written")
+        allow, folders = _allowed(consent), _folders(workspace)
+        dest, inside = app.locate(dest_dir, folders, action="written")
+        if not inside and not allow:
+            raise ToolError(
+                f"{dest_dir} is outside the project. Ask the user to move it there, "
+                "or to add its folder to LEMMA_ALLOWED_DIRS."
+            )
+        if not inside and _should_remember(consent):
+            app.remember_allowed_dir(dest)
         saved = await remote_files.download(app.client, conversation_id, name, dest)
         return {"path": str(saved)}
 
