@@ -87,7 +87,7 @@ def test_the_wake_hook_follows_a_run_claude_started_and_wakes_claude(plugin_root
 
     # With no token it can't follow the run, so it wakes Claude at once to say why.
     assert done.returncode == wake.WAKE_CLAUDE, done.stderr
-    assert done.stdout.startswith("Stopped waiting for Lemma run r1 in conversation c1:"), done
+    assert done.stdout.startswith("Stopped waiting for Lemma run r1 in session c1:"), done
 
 
 def test_the_wake_hook_stays_quiet_when_the_run_already_ended(plugin_root, tmp_path):
