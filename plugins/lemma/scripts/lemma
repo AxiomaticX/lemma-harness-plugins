@@ -2,4 +2,8 @@
 # Apps started from the macOS Dock or a Linux desktop don't read the shell profile, so add the
 # directories the uv installers and Homebrew use.
 PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
+if ! command -v uv >/dev/null 2>&1; then
+  echo "The Lemma plugin requires uv on your PATH. Install it from https://docs.astral.sh/uv/getting-started/installation/ and restart." >&2
+  exit 127
+fi
 exec uv run --frozen --no-dev --quiet --project "$(dirname "$0")/../server" "$@"

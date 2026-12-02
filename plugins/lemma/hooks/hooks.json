@@ -1,6 +1,17 @@
 {
-  "description": "Wakes Claude when a Lemma run it started or waited on ends, or after the wait it asked for.",
+  "description": "Checks that uv is available at session start and wakes Claude when a Lemma run ends.",
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/check-uv\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "mcp__plugin_lemma_lemma__(create_conversation|start_workflow|send_message|answer_questions|run_plan|wait_for_result)",

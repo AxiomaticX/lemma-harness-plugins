@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -1441,3 +1443,65 @@ async def test_the_readme_read_only_allowlist_matches_the_read_only_tools(app: A
         if t.annotations and t.annotations.read_only_hint
     }
     assert documented == read_only
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_check_uv_stays_quiet_when_uv_is_on_path_and_warns_when_missing(tmp_path: Path):
+    plugin = Path(__file__).parents[2]
+    script = plugin / "scripts" / "check-uv"
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_uv = fake_bin / "uv"
+    fake_uv.write_text("#!/bin/sh\nexit 0\n")
+    fake_uv.chmod(0o755)
+
+    present = subprocess.run(
+        [str(script)],
+        env={"PATH": f"{fake_bin}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert present.stdout == ""
+
+    # Installed in ~/.local/bin, not on PATH.
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    (local_bin / "uv").write_text("#!/bin/sh\nexit 0\n")
+    (local_bin / "uv").chmod(0o755)
+    off_path = subprocess.run(
+        [str(script)],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(off_path.stdout)
+    assert "~/.local/bin" in payload["systemMessage"]
+    assert payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+
+    # Missing everywhere (when /opt/homebrew/bin and /usr/local/bin don't have uv, says install;
+    # otherwise names the off-PATH location).
+    missing_home = tmp_path / "empty-home"
+    missing_home.mkdir()
+    missing = subprocess.run(
+        [str(script)],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(missing_home)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(missing.stdout)
+    assert "uv" in payload["systemMessage"]
+    assert "/reload-plugins" in payload["systemMessage"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_session_start_hook_points_to_executable_check_uv():
+    plugin = Path(__file__).parents[2]
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text())
+    (entry,) = hooks["hooks"]["SessionStart"]
+    (hook,) = entry["hooks"]
+    assert hook["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/check-uv"'
+    assert os.access(plugin / "scripts" / "check-uv", os.X_OK)
