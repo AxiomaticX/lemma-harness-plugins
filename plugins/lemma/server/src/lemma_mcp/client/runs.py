@@ -1,6 +1,7 @@
 """Starting a run on a session, reading how it ended, and waiting for it."""
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -100,20 +101,29 @@ async def wait_window(
     chunk_seconds: float = CHUNK_SECONDS,
     retry_seconds: float = RETRY_SECONDS,
     wait_fn: Callable[[LemmaClient, str, str, float], Awaitable[RunResult]] = wait,
+    should_stop: Callable[[], bool] | None = None,
 ) -> RunResult:
     """Follow a run in chunks across ``window`` seconds, retrying network failures and Lemma's
     own (5xx) errors; any other failure is raised at once."""
     if window <= 0:
         return await wait_fn(client, conversation_id, run_id, 0.0)
     deadline = time.monotonic() + window
+    checked = False
     while (remaining := deadline - time.monotonic()) > 0:
+        if should_stop is not None and should_stop():
+            return RunResult(RUNNING, None)
         try:
             ended = await wait_fn(client, conversation_id, run_id, min(remaining, chunk_seconds))
         except (httpx.TransportError, ServerError):
+            checked = False
             await asyncio.sleep(min(retry_seconds, max(0.0, deadline - time.monotonic())))
             continue
+        checked = True
         if ended.outcome != RUNNING:
             return ended
+    if not checked and (should_stop is None or not should_stop()):
+        with contextlib.suppress(httpx.TransportError, ServerError):
+            return await wait_fn(client, conversation_id, run_id, 0.0)
     return RunResult(RUNNING, None)
 
 

@@ -22,6 +22,7 @@ from mcp_types import ListRootsResult, ToolAnnotations
 from pydantic import BaseModel, Field
 
 from . import unwaited
+from . import wake as wake_hook
 from .auth import Session
 from .client import LemmaClient, conversations, options, plan, runs
 from .client import files as remote_files
@@ -325,6 +326,7 @@ class App:
     antigravity: bool = False
     settings_dir: Path | None = None
     unwaited_dir: Path | None = None
+    watchers_dir: Path | None = None
     fallback_dir: Path | None = None
     scratch_dir: Path | None = None
 
@@ -373,6 +375,7 @@ class App:
             antigravity=antigravity,
             settings_dir=settings_dir,
             unwaited_dir=unwaited.directory() if antigravity else None,
+            watchers_dir=None if antigravity else wake_hook.watchers_dir(settings_dir),
         )
 
     def settings(self) -> dict[str, Any]:
@@ -743,6 +746,8 @@ def build_server(app: App) -> MCPServer:
 
     def started(conversation_id: Id, run_id: Id, caller: str | None) -> dict[str, Any]:
         unwaited_run(caller, conversation_id, run_id)
+        if app.watchers_dir is not None:
+            wake_hook.track_started(app.watchers_dir, conversation_id, run_id)
         url = app.target.conversation_url(conversation_id)
         return {"conversation_id": conversation_id, "run_id": run_id, "url": url}
 
@@ -1029,14 +1034,23 @@ def build_server(app: App) -> MCPServer:
             return outcome(conversation_id, ended)
         requested = MAX_WAIT_SECONDS if timeout_s is None else timeout_s
         timeout = max(0, min(requested, MAX_WAIT_SECONDS))
-        return outcome(
-            conversation_id, await runs.wait(app.client, conversation_id, run_id, timeout)
-        )
+        if app.watchers_dir is not None:
+            wake_hook.track_started(app.watchers_dir, conversation_id, run_id)
+        ended = await runs.wait(app.client, conversation_id, run_id, timeout)
+        if ended.outcome != runs.RUNNING and app.watchers_dir is not None:
+            wake_hook.mark_done(app.watchers_dir, conversation_id, run_id)
+        return outcome(conversation_id, ended)
 
     @tool(capped=True, annotations=READ_ONLY)
-    async def get_result(conversation_id: Id, run_id: Id) -> dict[str, Any]:
+    async def get_result(conversation_id: Id, run_id: Id, caller: Caller = None) -> dict[str, Any]:
         """Report a run's outcome now, without waiting. Outcomes are as for wait_for_result."""
-        return outcome(conversation_id, await runs.result(app.client, conversation_id, run_id))
+        ended = await runs.result(app.client, conversation_id, run_id)
+        if ended.outcome != runs.RUNNING:
+            if app.watchers_dir is not None:
+                wake_hook.mark_done(app.watchers_dir, conversation_id, run_id)
+            if app.unwaited_dir is not None and caller:
+                unwaited.clear(app.unwaited_dir, caller, run_id)
+        return outcome(conversation_id, ended)
 
     @tool(annotations=READ_ONLY)
     async def list_files(conversation_id: Id) -> list[dict[str, Any]]:

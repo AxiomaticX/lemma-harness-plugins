@@ -1052,7 +1052,7 @@ async def test_the_agent_cannot_supply_the_workspace_or_the_consent(app: App):
         "get_result",
         "wait_for_result",
     ]:
-        assert not {"workspace", "consent", "plan_consent"} & set(
+        assert not {"workspace", "consent", "plan_consent", "caller"} & set(
             tools[name].input_schema["properties"]
         )
 
@@ -1198,6 +1198,43 @@ async def test_claude_mode_wait_for_result_uses_foreground_timeout(
     )
 
     assert seen == [600, 0]
+
+
+async def test_claude_code_dismisses_watchers_on_finished_get_result_and_wait(
+    app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lemma_mcp import wake
+
+    watchers = tmp_path / "watchers"
+    tracked = replace(app, watchers_dir=watchers)
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
+    )
+    api.get("https://api.test/conversations/c1/runs/r1").mock(
+        return_value=httpx.Response(200, json={"outcome": "answered", "answer": "ok"})
+    )
+    server = build_server(tracked)
+
+    await server.call_tool("send_message", {"conversation_id": "c1", "content": "go"})
+    assert wake.claim(watchers, "c1", "r1", "w1")
+    assert wake.is_current(watchers, "c1", "r1", "w1")
+
+    await server.call_tool("get_result", {"conversation_id": "c1", "run_id": "r1"})
+    assert not wake.is_current(watchers, "c1", "r1", "w1")
+    assert not wake.claim(watchers, "c1", "r1", "w2")
+
+    wake.track_started(watchers, "c1", "r2")
+    assert wake.claim(watchers, "c1", "r2", "w3")
+
+    async def fake_wait(_client, _conversation_id: str, _run_id: str, _timeout: float):
+        # Foreground wait cancels any older background watcher immediately.
+        assert not wake.is_current(watchers, "c1", "r2", "w3")
+        return RunResult("answered", "done")
+
+    monkeypatch.setattr("lemma_mcp.server.runs.wait", fake_wait)
+    await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2"})
+    assert not wake.claim(watchers, "c1", "r2", "w4")
 
 
 SETTING_ENV_VARS = (
