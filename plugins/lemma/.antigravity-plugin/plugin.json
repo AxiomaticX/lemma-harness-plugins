@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "lemma",
   "displayName": "Lemma",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Hand science and engineering work to Lemma: start or resume a session, send files, read the answer, download results, and open it in the browser.",
   "logo": "assets/icon.png",
   "suggestedPrompts": [

@@ -149,8 +149,8 @@ saved to `workspace/` in the plugin's data folder.
   Claude passes to Lemma's tools, and the files you name in them. Files go to the storage link
   Lemma returns for each upload, and downloads come from the storage link Lemma returns for each
   file, following any redirect that link gives.
-- **Signs in with:** `auth.axiomatic-ai.com`, through your browser. The refresh token is kept in
-  the OS keychain and sent only to `auth.axiomatic-ai.com`.
+- **Signs in with:** `auth.axiomatic.ai`, through your browser. The refresh token is kept in
+  the OS keychain and sent only to `auth.axiomatic.ai`.
 - **Opens in your browser:** the sign-in page, each new session on `lemma.axiomatic.ai` unless
   you turned that off, and any session Claude opens with `open_in_browser`.
 - **Writes locally:** files you ask Claude to download, into the folders listed under "Which local

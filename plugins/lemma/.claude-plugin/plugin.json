@@ -1,7 +1,7 @@
 {
   "name": "lemma",
   "displayName": "Lemma",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Hand science and engineering work to Lemma: start a session or find and read an earlier one, send files, wait for the run, read the answer, download results, and open it in the browser.",
   "author": {
     "name": "Axiomatic AI",
@@ -18,7 +18,7 @@
   "network": {
     "hosts": [
       "api.axiomatic-ai.com",
-      "auth.axiomatic-ai.com",
+      "auth.axiomatic.ai",
       "storage.googleapis.com",
       "pypi.org",
       "files.pythonhosted.org",

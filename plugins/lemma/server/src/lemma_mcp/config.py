@@ -27,7 +27,7 @@ class Target:
 
 TARGET = Target(
     name="production",
-    domain="auth.axiomatic-ai.com",
+    domain="auth.axiomatic.ai",
     client_id="R1t8IDixr1T4cY9haA3CwuCrwZggu3cC",
     audience="https://api.axiomatic-ai.com",
     api_url="https://api.axiomatic-ai.com",
