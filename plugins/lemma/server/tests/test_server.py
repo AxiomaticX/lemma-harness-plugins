@@ -163,6 +163,9 @@ async def test_no_settings_note_when_the_defaults_match(app: App, api):
 async def test_only_a_new_conversation_opens_in_the_browser(
     app: App, api, monkeypatch: pytest.MonkeyPatch
 ):
+    api.get(url__regex=r"https://api.test/conversations/[^/]+/plan").mock(
+        return_value=httpx.Response(404)
+    )
     api.post(url__regex=r"https://api.test/conversations/[^/]+/messages").mock(
         return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
     )
@@ -297,6 +300,7 @@ async def test_a_workflow_starts_a_conversation_from_its_answers(app: App, api):
 
 
 async def test_a_message_that_names_no_mode_or_model_keeps_the_conversations(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     route = api.post("https://api.test/conversations/c1/messages").mock(
         return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
     )
@@ -402,6 +406,7 @@ async def test_the_files_list_marks_the_notebooks(app: App, api):
 
 
 async def test_a_lemma_failure_reaches_the_agent_as_its_own_message(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     api.post("https://api.test/conversations/c1/messages").mock(return_value=httpx.Response(409))
 
     with pytest.raises(ToolError, match="still working on this session"):
@@ -817,6 +822,7 @@ async def test_files_in_the_workspace_the_client_shares_are_sent(
     app: App, api, tmp_path: Path, mode: str
 ):
     workspace = _beside(tmp_path, "workspace")
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(500))
     elicit, asked = _answering("decline")
 
@@ -836,6 +842,7 @@ async def test_a_file_outside_the_project_is_sent_only_once_the_user_allows_it(
     app: App, api, tmp_path: Path, mode: str
 ):
     outside = _beside(tmp_path, "outside") / "data.csv"
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(500))
     elicit, asked = _answering("accept")
 
@@ -889,6 +896,147 @@ async def test_saving_outside_the_project_asks_the_user_first(app: App, api, tmp
     assert asked and not api.calls
 
 
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("antigravity", [False, True])
+async def test_sending_a_message_to_a_session_with_a_plan_asks_the_user_first(
+    app: App, api, tmp_path: Path, mode: str, antigravity: bool
+):
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "approved", "revision": 4, "tasks": []})
+    )
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+    elicit, asked = _answering("accept")
+    configured = replace(
+        app,
+        antigravity=antigravity,
+        unwaited_dir=tmp_path / "unwaited" if antigravity else None,
+    )
+
+    async with Client(build_server(configured), mode=mode, elicitation_callback=elicit) as client:
+        result = await client.call_tool(
+            "send_message", {"conversation_id": "c1", "content": "retry"}
+        )
+
+    assert not result.is_error, result
+    assert sent.called
+    assert len(asked) == 1
+    assert "approved plan (revision 4)" in asked[0]
+    assert "reopen_task + run_plan" in asked[0]
+
+
+@pytest.mark.parametrize(
+    ("action", "allow"), [("decline", True), ("cancel", True), ("accept", False)]
+)
+async def test_declining_the_plan_warning_never_uploads_or_sends(
+    app: App, api, tmp_path: Path, action: str, allow: bool
+):
+    (tmp_path / "data.csv").write_text("a,b\n")
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "approved", "revision": 2, "tasks": []})
+    )
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(200, json={}))
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+    elicit, asked = _answering(action, allow)
+
+    async with Client(build_server(app), elicitation_callback=elicit) as client:
+        result = await client.call_tool(
+            "send_message",
+            {"conversation_id": "c1", "content": "here is data", "files": ["data.csv"]},
+        )
+
+    assert result.is_error and "did not allow" in result.content[0].text
+    assert len(asked) == 1 and "with files" in asked[0] and "get_plan" in asked[0]
+    assert not uploads.called and not sent.called
+
+
+async def test_without_elicitation_sending_to_a_session_with_a_plan_is_refused(
+    app: App, api, tmp_path: Path
+):
+    (tmp_path / "data.csv").write_text("a,b\n")
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "draft", "revision": 1, "tasks": []})
+    )
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(200, json={}))
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+
+    async with Client(build_server(app)) as client:
+        result = await client.call_tool(
+            "send_message",
+            {"conversation_id": "c1", "content": "retry", "files": ["data.csv"]},
+        )
+
+    assert result.is_error
+    assert "draft plan (revision 1)" in result.content[0].text
+    assert "delete_plan" in result.content[0].text
+    assert not uploads.called and not sent.called
+
+
+async def test_declined_plan_warning_records_no_antigravity_unwaited_run(
+    app: App, api, tmp_path: Path
+):
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "approved", "revision": 3, "tasks": []})
+    )
+    elicit, _ = _answering("decline")
+    unwaited_dir = tmp_path / "unwaited"
+    agy = replace(app, antigravity=True, unwaited_dir=unwaited_dir)
+
+    async with Client(build_server(agy), elicitation_callback=elicit) as client:
+        result = await client.call_tool(
+            "send_message",
+            {"conversation_id": "c1", "content": "retry"},
+            meta={"antigravity.google/conversation_id": "agy-1"},
+        )
+
+    assert result.is_error
+    assert not unwaited_dir.exists()
+
+
+async def test_outside_file_and_active_plan_both_ask_before_uploading(
+    app: App, api, tmp_path: Path
+):
+    outside = _beside(tmp_path, "outside") / "data.csv"
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "approved", "revision": 5, "tasks": []})
+    )
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(500))
+    answers = iter([True, False])
+    asked: list[str] = []
+
+    async def elicit(_context, params):
+        asked.append(params.message)
+        return ElicitResult(action="accept", content={"allow": next(answers)})
+
+    result = await _send(app, str(outside), elicitation_callback=elicit)
+
+    assert result.is_error and "did not allow" in result.content[0].text
+    assert len(asked) == 2
+    assert str(outside) in asked[0]
+    assert "approved plan (revision 5)" in asked[1]
+    assert not uploads.called
+
+
+async def test_a_plan_check_failure_reports_a_tool_error_without_sending(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(503))
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+
+    async with Client(build_server(app)) as client:
+        result = await client.call_tool(
+            "send_message", {"conversation_id": "c1", "content": "retry"}
+        )
+
+    assert result.is_error and "HTTP 503" in result.content[0].text
+    assert not sent.called
+
+
 async def test_the_agent_cannot_supply_the_workspace_or_the_consent(app: App):
     tools = {tool.name: tool for tool in await build_server(app).list_tools()}
 
@@ -904,7 +1052,9 @@ async def test_the_agent_cannot_supply_the_workspace_or_the_consent(app: App):
         "get_result",
         "wait_for_result",
     ]:
-        assert not {"workspace", "consent"} & set(tools[name].input_schema["properties"])
+        assert not {"workspace", "consent", "plan_consent"} & set(
+            tools[name].input_schema["properties"]
+        )
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

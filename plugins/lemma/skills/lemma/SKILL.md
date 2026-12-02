@@ -113,6 +113,14 @@ The user can change the plan at any point, and each change is theirs to decide:
 - `list_plan_revisions` and `restore_plan_revision` go back to an earlier version of the plan.
 - `delete_plan` removes the plan; the files its tasks produced stay.
 
+Do not call `send_message` on a session that has a plan — sending a plain message (such as
+"retry") or attaching files can wipe the plan and its revision history, and rebuilding a plan
+loses its answers and task reviews. Use `edit_plan` to change tasks, `reopen_task` followed by
+`run_plan` to retry a failed or timed-out task, `answer_plan` to answer or approve, and
+`review_task` to decide a review. If the user still asks to send a chat message or upload files
+to a session with a plan, back up the plan with `get_plan` (`output_file`) first and confirm with
+them.
+
 ## Wait for the run
 
 Runs take minutes, and long ones take hours. Do not poll in a loop.

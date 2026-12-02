@@ -59,6 +59,7 @@ def test_the_stop_hook_lets_the_turn_end(tmp_path: Path, event: dict):
 async def test_a_started_run_stays_unwaited_until_a_wait_ends_it(
     app: App, api, monkeypatch: pytest.MonkeyPatch
 ):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     api.post("https://api.test/conversations/c1/messages").mock(
         return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
     )
@@ -84,6 +85,7 @@ async def test_a_started_run_stays_unwaited_until_a_wait_ends_it(
 
 
 async def test_claude_code_records_no_runs(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     api.post("https://api.test/conversations/c1/messages").mock(
         return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
     )
@@ -91,8 +93,9 @@ async def test_claude_code_records_no_runs(app: App, api):
     message = {"conversation_id": "c1", "content": "go"}
 
     async with Client(build_server(claude)) as client:
-        await client.call_tool("send_message", message, meta=CALLER)
+        result = await client.call_tool("send_message", message, meta=CALLER)
 
+    assert not result.is_error, result
     assert not app.unwaited_dir.exists()
 
 

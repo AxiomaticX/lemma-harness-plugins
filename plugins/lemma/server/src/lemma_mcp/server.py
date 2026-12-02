@@ -35,7 +35,7 @@ from .config import (
     load_settings,
     save_settings,
 )
-from .errors import LemmaError
+from .errors import LemmaError, NotFoundError
 
 MAX_WAIT_SECONDS = 600
 WAKE_AFTER_MINUTES = 60
@@ -88,8 +88,10 @@ CREATE_CONVERSATION = (
 SEND_MESSAGE = (
     "Send the next message in a Lemma session. mode, model and provider change the "
     "session's own for this and later turns; leave them out to keep them. files are local "
-    "file paths (prefer absolute paths), uploaded into the session first. Returns at once "
-    "with the run id. "
+    "file paths (prefer absolute paths), uploaded into the session first. Do not use this "
+    "to edit, retry or review an active plan — use edit_plan, reopen_task + run_plan, "
+    "answer_plan or review_task instead, as sending a message or files can wipe an existing "
+    "plan. Returns at once with the run id. "
 )
 WAIT_FOR_RESULT = (
     "Wait up to timeout_s seconds (at most 600) for a run to finish, then report it. outcome is "
@@ -574,10 +576,30 @@ def _ask_user(ctx: Context, outside: list[str], doing: str) -> Allow | Elicit[Al
     return Elicit(f"The agent wants to {doing}, outside the project: {listed}. Allow it?", Allow)
 
 
+def _is_allowed(consent: ElicitationResult[Allow]) -> bool:
+    return isinstance(consent, AcceptedElicitation) and consent.data.allow
+
+
 def _allowed(consent: ElicitationResult[Allow]) -> bool:
-    if isinstance(consent, AcceptedElicitation) and consent.data.allow:
+    if _is_allowed(consent):
         return True
     raise ToolError("The user did not allow this path outside the project; do not retry it.")
+
+
+def _plan_allowed(consent: ElicitationResult[Allow]) -> bool:
+    if _is_allowed(consent):
+        return True
+    raise ToolError(
+        "The user did not allow sending a message to a session with a plan; do not retry it. "
+        "Use edit_plan, answer_plan, review_task, or reopen_task + run_plan instead."
+    )
+
+
+def _plan_label(existing: dict[str, Any]) -> str:
+    status = existing.get("status")
+    revision = existing.get("revision")
+    name = f"a {status} plan" if isinstance(status, str) and status else "a plan"
+    return f"{name} (revision {revision})" if revision is not None else name
 
 
 def as_text(result: Any) -> str:
@@ -734,6 +756,50 @@ def build_server(app: App) -> MCPServer:
     FilesConsent = Annotated[ElicitationResult[Allow], Resolve(files_consent)]
     DestConsent = Annotated[ElicitationResult[Allow], Resolve(dest_consent)]
 
+    async def _existing_plan(conversation_id: Id) -> dict[str, Any] | None:
+        async def fetch() -> dict[str, Any] | None:
+            try:
+                return await plan.get(app.client, conversation_id)
+            except NotFoundError:
+                return None
+
+        existing = await reported(fetch)
+        return existing if isinstance(existing, dict) and existing else None
+
+    async def plan_consent(
+        ctx: Context,
+        conversation_id: Id,
+        consent: FilesConsent,
+        files: list[str] | None = None,
+    ) -> Allow | Elicit[Allow]:
+        # Skip the API lookup when file consent already failed.
+        if not _is_allowed(consent):
+            return Allow(allow=True)
+        existing = await _existing_plan(conversation_id)
+        if existing is None:
+            return Allow(allow=True)
+        label = _plan_label(existing)
+        what = "Sending a message with files" if files else "Sending a message"
+        guidance = (
+            "Back it up with get_plan first if you want to keep it"
+            if files
+            else "Use edit_plan, answer_plan, review_task, or reopen_task + run_plan instead"
+        )
+        if not _declares(ctx, "elicitation"):
+            raise ToolError(
+                f"This session has {label}. {what} can wipe the plan and its revision history. "
+                "Use edit_plan, answer_plan, review_task, or reopen_task + run_plan instead; "
+                "if the user wants to discard the plan and send a message, back it up with "
+                "get_plan and call delete_plan first."
+            )
+        return Elicit(
+            f"This session has {label}. {what} can wipe the plan and its revision history. "
+            f"{guidance}. Send anyway?",
+            Allow,
+        )
+
+    PlanConsent = Annotated[ElicitationResult[Allow], Resolve(plan_consent)]
+
     async def send(
         conversation_id: Id,
         content: str | None,
@@ -785,8 +851,11 @@ def build_server(app: App) -> MCPServer:
         wake_after_minutes: int = WAKE_AFTER_MINUTES,
         workspace: FilesWorkspace = None,
         consent: FilesConsent = None,
+        plan_consent: PlanConsent = None,
         caller: Caller = None,
     ) -> dict[str, Any]:
+        _allowed(consent)
+        _plan_allowed(plan_consent)
         settings = {"mode": mode, "model": model, "provider": provider}
         run_id = await send(conversation_id, content, files, settings, workspace, consent)
         return started(conversation_id, run_id, caller)
