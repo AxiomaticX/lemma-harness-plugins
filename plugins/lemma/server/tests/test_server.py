@@ -1343,3 +1343,64 @@ async def test_the_wake_hook_matches_the_tools_the_plugin_serves(app: App):
     assert matcher.startswith(f"{prefix}(") and matcher.endswith(")")
     served = {tool.name for tool in await build_server(app).list_tools()}
     assert set(matcher[len(prefix) + 1 : -1].split("|")) <= served
+
+
+@pytest.mark.parametrize("antigravity", [False, True])
+async def test_every_tool_declares_accurate_mcp_annotations(app: App, antigravity: bool):
+    tools = await build_server(replace(app, antigravity=antigravity)).list_tools()
+
+    for tool in tools:
+        assert tool.annotations is not None, tool.name
+        assert tool.annotations.read_only_hint is not None, tool.name
+        assert tool.annotations.destructive_hint is not None, tool.name
+        assert tool.annotations.idempotent_hint is not None, tool.name
+        assert tool.annotations.open_world_hint is not None, tool.name
+
+    read_only = {t.name for t in tools if t.annotations and t.annotations.read_only_hint}
+    destructive = {t.name for t in tools if t.annotations and t.annotations.destructive_hint}
+    local_only = {t.name for t in tools if t.annotations and not t.annotations.open_world_hint}
+
+    assert read_only == {
+        "list_options",
+        "get_plan",
+        "list_plan_revisions",
+        "list_workflows",
+        "wait_for_result",
+        "get_result",
+        "list_files",
+        "find_conversations",
+        "list_conversations",
+        "read_conversation",
+        "open_in_browser",
+    }
+    assert destructive == {
+        "send_message",
+        "edit_plan",
+        "delete_task",
+        "reopen_task",
+        "restore_plan_revision",
+        "delete_plan",
+        "logout",
+    }
+    assert local_only == ({"configure"} if antigravity else set())
+
+
+async def test_the_readme_read_only_allowlist_matches_the_read_only_tools(app: App):
+    plugin = Path(__file__).parents[2]
+    name = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"]
+    (server_key,) = json.loads((plugin / ".mcp.json").read_text())["mcpServers"]
+    prefix = f"mcp__plugin_{name}_{server_key}__"
+    readme = (plugin / "README.md").read_text(encoding="utf-8")
+
+    assert f'"{prefix}*"' in readme
+    documented = {
+        line.strip().strip('",')[len(prefix) :]
+        for line in readme.splitlines()
+        if f'"{prefix}' in line and f'"{prefix}*"' not in line
+    }
+    read_only = {
+        t.name
+        for t in await build_server(app).list_tools()
+        if t.annotations and t.annotations.read_only_hint
+    }
+    assert documented == read_only

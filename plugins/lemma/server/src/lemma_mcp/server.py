@@ -18,7 +18,7 @@ from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit, ListRoots, Resolve
-from mcp_types import ListRootsResult
+from mcp_types import ListRootsResult, ToolAnnotations
 from pydantic import BaseModel, Field
 
 from . import unwaited
@@ -41,6 +41,24 @@ MAX_WAIT_SECONDS = 600
 WAKE_AFTER_MINUTES = 60
 MAX_WAKE_MINUTES = 23 * 60
 DEFAULT_MAX_OUTPUT_CHARS = 40_000
+READ_ONLY = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+)
+ADDITIVE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
+)
+IDEMPOTENT_WRITE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+)
+DESTRUCTIVE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True
+)
+LOGOUT_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
+)
+CONFIGURE_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
 CUT_OUTPUT = (
     "[Output cut at {cap} of {total} characters. To get the rest, call this tool again with the "
     "same arguments and output_file set to a local path; the whole output is saved there, never "
@@ -642,7 +660,12 @@ def build_server(app: App) -> MCPServer:
 
     OutputConsent = Annotated[ElicitationResult[Allow], Resolve(output_consent)]
 
-    def tool(description: str | None = None, capped: bool = False):
+    def tool(
+        *,
+        annotations: ToolAnnotations,
+        description: str | None = None,
+        capped: bool = False,
+    ):
         """Register a tool whose Lemma failures come back as their own message. A capped tool only
         reads, and its output is held to the cap, with output_file for the rest."""
 
@@ -654,7 +677,9 @@ def build_server(app: App) -> MCPServer:
                     return as_text(await reported(fn, *args, **kwargs))
 
                 plain.__signature__ = inspect.signature(fn).replace(return_annotation=str)
-                return server.tool(description=description, structured_output=False)(plain)
+                return server.tool(
+                    description=description, annotations=annotations, structured_output=False
+                )(plain)
 
             @functools.wraps(
                 fn, assigned=("__module__", "__name__", "__qualname__", "__doc__"), updated=()
@@ -698,7 +723,9 @@ def build_server(app: App) -> MCPServer:
                 **{p.name: p.annotation for p in params},
                 "return": str,
             }
-            return server.tool(description=description, structured_output=False)(call)
+            return server.tool(
+                description=description, annotations=annotations, structured_output=False
+            )(call)
 
         return register
 
@@ -814,7 +841,7 @@ def build_server(app: App) -> MCPServer:
         chosen = {key: value for key, value in settings.items() if value is not None}
         return await runs.send(app.client, conversation_id, content, file_ids, chosen)
 
-    @tool(description=CREATE_CONVERSATION + wake)
+    @tool(description=CREATE_CONVERSATION + wake, annotations=ADDITIVE)
     async def create_conversation(
         content: str,
         mode: Mode,
@@ -840,7 +867,7 @@ def build_server(app: App) -> MCPServer:
             webbrowser.open(app.target.conversation_url(conversation_id))
         return started_new(conversation_id, run_id, model, machine, caller)
 
-    @tool(description=SEND_MESSAGE + wake)
+    @tool(description=SEND_MESSAGE + wake, annotations=DESTRUCTIVE)
     async def send_message(
         conversation_id: Id,
         content: str,
@@ -860,7 +887,7 @@ def build_server(app: App) -> MCPServer:
         run_id = await send(conversation_id, content, files, settings, workspace, consent)
         return started(conversation_id, run_id, caller)
 
-    @tool(description=ANSWER_QUESTIONS + wake)
+    @tool(description=ANSWER_QUESTIONS + wake, annotations=ADDITIVE)
     async def answer_questions(
         conversation_id: Id,
         run_id: Id,
@@ -871,7 +898,7 @@ def build_server(app: App) -> MCPServer:
         resumed = await runs.answer(app.client, conversation_id, run_id, list(map(dict, answers)))
         return started(conversation_id, resumed, caller)
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def list_options() -> dict[str, Any]:
         """The model tiers (empty: no choice), the tiers each provider runs, and the machines."""
         models = await options.models(app.client)
@@ -885,17 +912,17 @@ def build_server(app: App) -> MCPServer:
             "machines": await options.machines(app.client),
         }
 
-    @tool(description=GET_PLAN, capped=True)
+    @tool(description=GET_PLAN, capped=True, annotations=READ_ONLY)
     async def get_plan(conversation_id: Id) -> dict[str, Any]:
         return await plan.get(app.client, conversation_id)
 
-    @tool(description=ANSWER_PLAN)
+    @tool(description=ANSWER_PLAN, annotations=ADDITIVE)
     async def answer_plan(
         conversation_id: Id, answers: dict[str, str], approve: bool = False
     ) -> dict[str, Any]:
         return await plan.answer(app.client, conversation_id, answers, approve)
 
-    @tool(description=REVIEW_TASK)
+    @tool(description=REVIEW_TASK, annotations=ADDITIVE)
     async def review_task(
         conversation_id: Id,
         task_id: Id,
@@ -904,7 +931,7 @@ def build_server(app: App) -> MCPServer:
     ) -> dict[str, Any]:
         return await plan.review(app.client, conversation_id, task_id, decision, reason)
 
-    @tool(description=EDIT_PLAN)
+    @tool(description=EDIT_PLAN, annotations=DESTRUCTIVE)
     async def edit_plan(
         conversation_id: Id, revision: int, overview: str, tasks: list[PlanTask]
     ) -> dict[str, Any]:
@@ -912,42 +939,42 @@ def build_server(app: App) -> MCPServer:
             app.client, conversation_id, revision, overview, list(map(dict, tasks))
         )
 
-    @tool(description=DELETE_TASK)
+    @tool(description=DELETE_TASK, annotations=DESTRUCTIVE)
     async def delete_task(
         conversation_id: Id, task_id: Id, keep_dependents: bool = False
     ) -> dict[str, Any]:
         return await plan.delete_task(app.client, conversation_id, task_id, keep_dependents)
 
-    @tool(description=REOPEN_TASK)
+    @tool(description=REOPEN_TASK, annotations=DESTRUCTIVE)
     async def reopen_task(conversation_id: Id, task_id: Id) -> dict[str, Any]:
         return await plan.reopen_task(app.client, conversation_id, task_id)
 
-    @tool(description=SET_TASK_CHECKS)
+    @tool(description=SET_TASK_CHECKS, annotations=IDEMPOTENT_WRITE)
     async def set_task_checks(conversation_id: Id, task_id: Id, enabled: bool) -> dict[str, Any]:
         return await plan.set_task_checks(app.client, conversation_id, task_id, enabled)
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def list_plan_revisions(conversation_id: Id) -> list[dict[str, Any]]:
         """The plan's saved revisions, oldest first: who wrote each, and which were approved."""
         return await plan.revisions(app.client, conversation_id)
 
-    @tool(description=RESTORE_PLAN_REVISION)
+    @tool(description=RESTORE_PLAN_REVISION, annotations=DESTRUCTIVE)
     async def restore_plan_revision(conversation_id: Id, number: int) -> dict[str, Any]:
         return await plan.restore(app.client, conversation_id, number)
 
-    @tool()
+    @tool(annotations=DESTRUCTIVE)
     async def delete_plan(conversation_id: Id) -> str:
         """Delete a session's plan; the files its tasks produced stay. Only as the user
         decided."""
         await plan.delete(app.client, conversation_id)
         return "Deleted the plan."
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def list_workflows() -> list[dict[str, Any]]:
         """Lemma's ready-made workflows, each with the inputs it asks for."""
         return await options.workflows(app.client)
 
-    @tool(description=START_WORKFLOW + wake)
+    @tool(description=START_WORKFLOW + wake, annotations=ADDITIVE)
     async def start_workflow(
         name: str,
         inputs: dict[str, Any] | None = None,
@@ -970,7 +997,7 @@ def build_server(app: App) -> MCPServer:
             webbrowser.open(app.target.conversation_url(conversation_id))
         return started_new(conversation_id, run_id, model, machine, caller)
 
-    @tool(description=RUN_PLAN + wake)
+    @tool(description=RUN_PLAN + wake, annotations=ADDITIVE)
     async def run_plan(
         conversation_id: Id,
         scope: Literal["next", "all"] = "all",
@@ -980,7 +1007,7 @@ def build_server(app: App) -> MCPServer:
         run_id = await plan.run(app.client, conversation_id, scope)
         return started(conversation_id, run_id, caller)
 
-    @tool(description=wait_description, capped=True)
+    @tool(description=wait_description, capped=True, annotations=READ_ONLY)
     async def wait_for_result(
         conversation_id: Id,
         run_id: Id,
@@ -1006,12 +1033,12 @@ def build_server(app: App) -> MCPServer:
             conversation_id, await runs.wait(app.client, conversation_id, run_id, timeout)
         )
 
-    @tool(capped=True)
+    @tool(capped=True, annotations=READ_ONLY)
     async def get_result(conversation_id: Id, run_id: Id) -> dict[str, Any]:
         """Report a run's outcome now, without waiting. Outcomes are as for wait_for_result."""
         return outcome(conversation_id, await runs.result(app.client, conversation_id, run_id))
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def list_files(conversation_id: Id) -> list[dict[str, Any]]:
         """The files in a session, including those Lemma produced. notebook marks a notebook,
         which opens in the browser (open_in_browser)."""
@@ -1027,7 +1054,7 @@ def build_server(app: App) -> MCPServer:
             for f in listed
         ]
 
-    @tool(description=DOWNLOAD_FILE)
+    @tool(description=DOWNLOAD_FILE, annotations=ADDITIVE)
     async def download_file(
         conversation_id: Id,
         name: str,
@@ -1039,17 +1066,17 @@ def build_server(app: App) -> MCPServer:
         saved = await remote_files.download(app.client, conversation_id, name, dest)
         return {"path": str(saved)}
 
-    @tool(description=f"{FIND_CONVERSATIONS} {UNTRUSTED}", capped=True)
+    @tool(description=f"{FIND_CONVERSATIONS} {UNTRUSTED}", capped=True, annotations=READ_ONLY)
     async def find_conversations(query: str) -> list[dict[str, Any]]:
         if not MIN_QUERY_CHARS <= len(query.strip()) <= MAX_QUERY_CHARS:
             raise ToolError(f"query must be {MIN_QUERY_CHARS} to {MAX_QUERY_CHARS} characters.")
         return linked(await conversations.search(app.client, query))
 
-    @tool(description=f"{LIST_CONVERSATIONS} {UNTRUSTED}", capped=True)
+    @tool(description=f"{LIST_CONVERSATIONS} {UNTRUSTED}", capped=True, annotations=READ_ONLY)
     async def list_conversations(limit: int = 20) -> list[dict[str, Any]]:
         return linked(await conversations.recent(app.client, max(1, min(limit, MAX_LISTED))))
 
-    @tool(description=f"{READ_CONVERSATION} {UNTRUSTED}", capped=True)
+    @tool(description=f"{READ_CONVERSATION} {UNTRUSTED}", capped=True, annotations=READ_ONLY)
     async def read_conversation(
         conversation_id: Id,
         limit: int = 10,
@@ -1061,7 +1088,7 @@ def build_server(app: App) -> MCPServer:
             app.client, conversation_id, limit, max(0, index), order
         )
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def open_in_browser(conversation_id: Id) -> dict[str, Any]:
         """Open a session in Lemma in the user's default browser. If opened is false, no
         browser could be opened: give the user url instead."""
@@ -1070,7 +1097,7 @@ def build_server(app: App) -> MCPServer:
 
     if app.antigravity:
 
-        @tool(description=CONFIGURE)
+        @tool(description=CONFIGURE, annotations=CONFIGURE_ANNOTATIONS)
         async def configure(
             open_browser: bool | None = None,
             default_model: DefaultModel | None = None,
@@ -1084,13 +1111,13 @@ def build_server(app: App) -> MCPServer:
                 max_tool_output_chars=max_tool_output_chars,
             )
 
-    @tool()
+    @tool(annotations=IDEMPOTENT_WRITE)
     async def login() -> str:
         """Sign in to Lemma in the browser. Other tools do this on first use."""
         await app.client.session.refresh()
         return f"Signed in to Lemma ({app.target.name})."
 
-    @tool()
+    @tool(annotations=LOGOUT_ANNOTATIONS)
     async def logout() -> str:
         """Sign out of Lemma on this machine."""
         await app.client.session.logout()
