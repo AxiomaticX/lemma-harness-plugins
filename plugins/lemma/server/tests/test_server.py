@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -163,6 +165,9 @@ async def test_no_settings_note_when_the_defaults_match(app: App, api):
 async def test_only_a_new_conversation_opens_in_the_browser(
     app: App, api, monkeypatch: pytest.MonkeyPatch
 ):
+    api.get(url__regex=r"https://api.test/conversations/[^/]+/plan").mock(
+        return_value=httpx.Response(404)
+    )
     api.post(url__regex=r"https://api.test/conversations/[^/]+/messages").mock(
         return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
     )
@@ -297,6 +302,7 @@ async def test_a_workflow_starts_a_conversation_from_its_answers(app: App, api):
 
 
 async def test_a_message_that_names_no_mode_or_model_keeps_the_conversations(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     route = api.post("https://api.test/conversations/c1/messages").mock(
         return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
     )
@@ -402,6 +408,7 @@ async def test_the_files_list_marks_the_notebooks(app: App, api):
 
 
 async def test_a_lemma_failure_reaches_the_agent_as_its_own_message(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     api.post("https://api.test/conversations/c1/messages").mock(return_value=httpx.Response(409))
 
     with pytest.raises(ToolError, match="still working on this session"):
@@ -817,6 +824,10 @@ async def test_files_in_the_workspace_the_client_shares_are_sent(
     app: App, api, tmp_path: Path, mode: str
 ):
     workspace = _beside(tmp_path, "workspace")
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(200, json={"files": []})
+    )
     uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(500))
     elicit, asked = _answering("decline")
 
@@ -836,6 +847,10 @@ async def test_a_file_outside_the_project_is_sent_only_once_the_user_allows_it(
     app: App, api, tmp_path: Path, mode: str
 ):
     outside = _beside(tmp_path, "outside") / "data.csv"
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(200, json={"files": []})
+    )
     uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(500))
     elicit, asked = _answering("accept")
 
@@ -889,6 +904,147 @@ async def test_saving_outside_the_project_asks_the_user_first(app: App, api, tmp
     assert asked and not api.calls
 
 
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("antigravity", [False, True])
+async def test_sending_a_message_to_a_session_with_a_plan_asks_the_user_first(
+    app: App, api, tmp_path: Path, mode: str, antigravity: bool
+):
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "approved", "revision": 4, "tasks": []})
+    )
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+    elicit, asked = _answering("accept")
+    configured = replace(
+        app,
+        antigravity=antigravity,
+        unwaited_dir=tmp_path / "unwaited" if antigravity else None,
+    )
+
+    async with Client(build_server(configured), mode=mode, elicitation_callback=elicit) as client:
+        result = await client.call_tool(
+            "send_message", {"conversation_id": "c1", "content": "retry"}
+        )
+
+    assert not result.is_error, result
+    assert sent.called
+    assert len(asked) == 1
+    assert "approved plan (revision 4)" in asked[0]
+    assert "reopen_task + run_plan" in asked[0]
+
+
+@pytest.mark.parametrize(
+    ("action", "allow"), [("decline", True), ("cancel", True), ("accept", False)]
+)
+async def test_declining_the_plan_warning_never_uploads_or_sends(
+    app: App, api, tmp_path: Path, action: str, allow: bool
+):
+    (tmp_path / "data.csv").write_text("a,b\n")
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "approved", "revision": 2, "tasks": []})
+    )
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(200, json={}))
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+    elicit, asked = _answering(action, allow)
+
+    async with Client(build_server(app), elicitation_callback=elicit) as client:
+        result = await client.call_tool(
+            "send_message",
+            {"conversation_id": "c1", "content": "here is data", "files": ["data.csv"]},
+        )
+
+    assert result.is_error and "did not allow" in result.content[0].text
+    assert len(asked) == 1 and "with files" in asked[0] and "get_plan" in asked[0]
+    assert not uploads.called and not sent.called
+
+
+async def test_without_elicitation_sending_to_a_session_with_a_plan_is_refused(
+    app: App, api, tmp_path: Path
+):
+    (tmp_path / "data.csv").write_text("a,b\n")
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "draft", "revision": 1, "tasks": []})
+    )
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(200, json={}))
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+
+    async with Client(build_server(app)) as client:
+        result = await client.call_tool(
+            "send_message",
+            {"conversation_id": "c1", "content": "retry", "files": ["data.csv"]},
+        )
+
+    assert result.is_error
+    assert "draft plan (revision 1)" in result.content[0].text
+    assert "delete_plan" in result.content[0].text
+    assert not uploads.called and not sent.called
+
+
+async def test_declined_plan_warning_records_no_antigravity_unwaited_run(
+    app: App, api, tmp_path: Path
+):
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "approved", "revision": 3, "tasks": []})
+    )
+    elicit, _ = _answering("decline")
+    unwaited_dir = tmp_path / "unwaited"
+    agy = replace(app, antigravity=True, unwaited_dir=unwaited_dir)
+
+    async with Client(build_server(agy), elicitation_callback=elicit) as client:
+        result = await client.call_tool(
+            "send_message",
+            {"conversation_id": "c1", "content": "retry"},
+            meta={"antigravity.google/conversation_id": "agy-1"},
+        )
+
+    assert result.is_error
+    assert not unwaited_dir.exists()
+
+
+async def test_outside_file_and_active_plan_both_ask_before_uploading(
+    app: App, api, tmp_path: Path
+):
+    outside = _beside(tmp_path, "outside") / "data.csv"
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "approved", "revision": 5, "tasks": []})
+    )
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(500))
+    answers = iter([True, False])
+    asked: list[str] = []
+
+    async def elicit(_context, params):
+        asked.append(params.message)
+        return ElicitResult(action="accept", content={"allow": next(answers)})
+
+    result = await _send(app, str(outside), elicitation_callback=elicit)
+
+    assert result.is_error and "did not allow" in result.content[0].text
+    assert len(asked) == 2
+    assert str(outside) in asked[0]
+    assert "approved plan (revision 5)" in asked[1]
+    assert not uploads.called
+
+
+async def test_a_plan_check_failure_reports_a_tool_error_without_sending(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(503))
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+
+    async with Client(build_server(app)) as client:
+        result = await client.call_tool(
+            "send_message", {"conversation_id": "c1", "content": "retry"}
+        )
+
+    assert result.is_error and "HTTP 503" in result.content[0].text
+    assert not sent.called
+
+
 async def test_the_agent_cannot_supply_the_workspace_or_the_consent(app: App):
     tools = {tool.name: tool for tool in await build_server(app).list_tools()}
 
@@ -904,7 +1060,9 @@ async def test_the_agent_cannot_supply_the_workspace_or_the_consent(app: App):
         "get_result",
         "wait_for_result",
     ]:
-        assert not {"workspace", "consent"} & set(tools[name].input_schema["properties"])
+        assert not {"workspace", "consent", "plan_consent", "caller"} & set(
+            tools[name].input_schema["properties"]
+        )
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -1050,6 +1208,43 @@ async def test_claude_mode_wait_for_result_uses_foreground_timeout(
     assert seen == [600, 0]
 
 
+async def test_claude_code_dismisses_watchers_on_finished_get_result_and_wait(
+    app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lemma_mcp import wake
+
+    watchers = tmp_path / "watchers"
+    tracked = replace(app, watchers_dir=watchers)
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
+    )
+    api.get("https://api.test/conversations/c1/runs/r1").mock(
+        return_value=httpx.Response(200, json={"outcome": "answered", "answer": "ok"})
+    )
+    server = build_server(tracked)
+
+    await server.call_tool("send_message", {"conversation_id": "c1", "content": "go"})
+    assert wake.claim(watchers, "c1", "r1", "w1")
+    assert wake.is_current(watchers, "c1", "r1", "w1")
+
+    await server.call_tool("get_result", {"conversation_id": "c1", "run_id": "r1"})
+    assert not wake.is_current(watchers, "c1", "r1", "w1")
+    assert not wake.claim(watchers, "c1", "r1", "w2")
+
+    wake.track_started(watchers, "c1", "r2")
+    assert wake.claim(watchers, "c1", "r2", "w3")
+
+    async def fake_wait(_client, _conversation_id: str, _run_id: str, _timeout: float):
+        # Foreground wait cancels any older background watcher immediately.
+        assert not wake.is_current(watchers, "c1", "r2", "w3")
+        return RunResult("answered", "done")
+
+    monkeypatch.setattr("lemma_mcp.server.runs.wait", fake_wait)
+    await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2"})
+    assert not wake.claim(watchers, "c1", "r2", "w4")
+
+
 SETTING_ENV_VARS = (
     "LEMMA_OPEN_BROWSER",
     "LEMMA_DEFAULT_MODEL",
@@ -1193,3 +1388,280 @@ async def test_the_wake_hook_matches_the_tools_the_plugin_serves(app: App):
     assert matcher.startswith(f"{prefix}(") and matcher.endswith(")")
     served = {tool.name for tool in await build_server(app).list_tools()}
     assert set(matcher[len(prefix) + 1 : -1].split("|")) <= served
+
+
+@pytest.mark.parametrize("antigravity", [False, True])
+async def test_every_tool_declares_accurate_mcp_annotations(app: App, antigravity: bool):
+    tools = await build_server(replace(app, antigravity=antigravity)).list_tools()
+
+    for tool in tools:
+        assert tool.annotations is not None, tool.name
+        assert tool.annotations.read_only_hint is not None, tool.name
+        assert tool.annotations.destructive_hint is not None, tool.name
+        assert tool.annotations.idempotent_hint is not None, tool.name
+        assert tool.annotations.open_world_hint is not None, tool.name
+
+    read_only = {t.name for t in tools if t.annotations and t.annotations.read_only_hint}
+    destructive = {t.name for t in tools if t.annotations and t.annotations.destructive_hint}
+    local_only = {t.name for t in tools if t.annotations and not t.annotations.open_world_hint}
+
+    assert read_only == {
+        "list_options",
+        "get_plan",
+        "list_plan_revisions",
+        "list_workflows",
+        "wait_for_result",
+        "get_result",
+        "list_files",
+        "find_conversations",
+        "list_conversations",
+        "read_conversation",
+        "open_in_browser",
+    }
+    assert destructive == {
+        "send_message",
+        "edit_plan",
+        "delete_task",
+        "reopen_task",
+        "restore_plan_revision",
+        "delete_plan",
+        "logout",
+    }
+    assert local_only == ({"configure"} if antigravity else set())
+
+
+async def test_the_readme_read_only_allowlist_matches_the_read_only_tools(app: App):
+    plugin = Path(__file__).parents[2]
+    name = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"]
+    (server_key,) = json.loads((plugin / ".mcp.json").read_text())["mcpServers"]
+    prefix = f"mcp__plugin_{name}_{server_key}__"
+    readme = (plugin / "README.md").read_text(encoding="utf-8")
+
+    assert f'"{prefix}*"' in readme
+    documented = {
+        line.strip().strip('",')[len(prefix) :]
+        for line in readme.splitlines()
+        if f'"{prefix}' in line and f'"{prefix}*"' not in line
+    }
+    read_only = {
+        t.name
+        for t in await build_server(app).list_tools()
+        if t.annotations and t.annotations.read_only_hint
+    }
+    assert documented == read_only
+
+
+async def test_a_unique_short_run_id_prefix_resolves_across_restarts(app: App, api, tmp_path: Path):
+    full_id = "28d5402b-1234-4567-89ab-cdef01234567"
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(
+            202, json={"active": True, "run_id": full_id, "started_at": None}
+        )
+    )
+    api.get(f"https://api.test/conversations/c1/runs/{full_id}").mock(
+        return_value=httpx.Response(200, json={"outcome": "answered", "answer": "42"})
+    )
+    persisted = replace(app, settings_dir=tmp_path)
+
+    await build_server(persisted).call_tool(
+        "send_message", {"conversation_id": "c1", "content": "go"}
+    )
+    # A fresh App instance with the same settings_dir still resolves the 8-char prefix.
+    restarted = replace(app, settings_dir=tmp_path)
+    result = _structured(
+        await build_server(restarted).call_tool(
+            "get_result", {"conversation_id": "c1", "run_id": "28d5402b"}
+        )
+    )
+
+    assert result["outcome"] == "answered"
+    assert result["answer"] == "42"
+
+
+async def test_an_ambiguous_short_run_id_prefix_lists_the_matching_runs(app: App, api):
+    first = "28d5402b-1111-4567-89ab-cdef01234567"
+    second = "28d59999-2222-4567-89ab-cdef01234567"
+    app.remember_run("c1", first)
+    app.remember_run("c1", second)
+
+    with pytest.raises(ToolError, match="matches more than one run") as exc:
+        await build_server(app).call_tool("get_result", {"conversation_id": "c1", "run_id": "28d5"})
+    assert first in str(exc.value) and second in str(exc.value)
+    assert not api.calls
+
+
+async def test_an_unknown_short_run_id_says_the_full_uuid_is_required(app: App, api):
+    api.get("https://api.test/conversations/c1/runs/28d5402b").mock(
+        return_value=httpx.Response(404, json={"detail": "Run not found."})
+    )
+
+    with pytest.raises(ToolError, match="full run_id UUID"):
+        await build_server(app).call_tool(
+            "get_result", {"conversation_id": "c1", "run_id": "28d5402b"}
+        )
+
+
+async def test_wait_for_result_with_a_short_prefix_returns_the_full_run_id_while_running(
+    app: App, monkeypatch: pytest.MonkeyPatch
+):
+    full_id = "28d5402b-1234-4567-89ab-cdef01234567"
+    app.remember_run("c1", full_id)
+    seen: list[str] = []
+
+    async def fake_wait(_client, _conversation_id: str, run_id: str, _timeout: float):
+        seen.append(run_id)
+        return RunResult("running", None)
+
+    monkeypatch.setattr("lemma_mcp.server.runs.wait", fake_wait)
+
+    result = _structured(
+        await build_server(app).call_tool(
+            "wait_for_result", {"conversation_id": "c1", "run_id": "28d5402b"}
+        )
+    )
+
+    assert seen == [full_id]
+    assert result["run_id"] == full_id
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_check_uv_stays_quiet_when_uv_is_on_path_and_warns_when_missing(tmp_path: Path):
+    plugin = Path(__file__).parents[2]
+    script = plugin / "scripts" / "check-uv"
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_uv = fake_bin / "uv"
+    fake_uv.write_text("#!/bin/sh\nexit 0\n")
+    fake_uv.chmod(0o755)
+
+    present = subprocess.run(
+        [str(script)],
+        env={"PATH": f"{fake_bin}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert present.stdout == ""
+
+    # Installed in ~/.local/bin, not on PATH.
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    (local_bin / "uv").write_text("#!/bin/sh\nexit 0\n")
+    (local_bin / "uv").chmod(0o755)
+    off_path = subprocess.run(
+        [str(script)],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(off_path.stdout)
+    assert "~/.local/bin" in payload["systemMessage"]
+    assert payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+
+    # Missing everywhere (when /opt/homebrew/bin and /usr/local/bin don't have uv, says install;
+    # otherwise names the off-PATH location).
+    missing_home = tmp_path / "empty-home"
+    missing_home.mkdir()
+    missing = subprocess.run(
+        [str(script)],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(missing_home)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(missing.stdout)
+    assert "uv" in payload["systemMessage"]
+    assert "/reload-plugins" in payload["systemMessage"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_session_start_hook_points_to_executable_check_uv():
+    plugin = Path(__file__).parents[2]
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text())
+    (entry,) = hooks["hooks"]["SessionStart"]
+    (hook,) = entry["hooks"]
+    assert hook["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/check-uv"'
+    assert os.access(plugin / "scripts" / "check-uv", os.X_OK)
+
+
+async def test_remembering_an_outside_download_folder_skips_future_prompts_and_persists(
+    app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    outside = _beside(tmp_path, "downloads")
+    settings_dir = tmp_path / "settings"
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(
+            200,
+            json={"files": [{"id": "f1", "name": "fit.png", "download_url": "https://s/fit.png"}]},
+        )
+    )
+    api.get("https://s/fit.png").mock(return_value=httpx.Response(200, content=b"png"))
+    asked: list[str] = []
+
+    async def elicit(_context, params):
+        asked.append(params.message)
+        return ElicitResult(action="accept", content={"allow": True, "remember": True})
+
+    configured = replace(app, settings_dir=settings_dir)
+    async with Client(build_server(configured), elicitation_callback=elicit) as client:
+        first = await client.call_tool(
+            "download_file", {"conversation_id": "c1", "name": "fit.png", "dest_dir": str(outside)}
+        )
+        second = await client.call_tool(
+            "download_file", {"conversation_id": "c1", "name": "fit.png", "dest_dir": str(outside)}
+        )
+
+    assert not first.is_error and not second.is_error
+    assert len(asked) == 1
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(settings_dir))
+    monkeypatch.delenv("LEMMA_ALLOWED_DIRS", raising=False)
+    assert outside.resolve() in App.from_env().allowed_dirs
+
+
+async def test_uploading_a_file_that_collides_with_an_existing_session_file_is_refused(
+    app: App, api, tmp_path: Path
+):
+    (tmp_path / "README.md").write_text("fig 2")
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(
+            200, json={"files": [{"id": "f1", "name": "README.md", "download_url": "https://s/1"}]}
+        )
+    )
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(200, json={}))
+
+    with pytest.raises(ToolError, match="already has file\\(s\\) named README\\.md"):
+        await build_server(app).call_tool(
+            "send_message",
+            {"conversation_id": "c1", "content": "add readme", "files": ["README.md"]},
+        )
+    assert not uploads.called
+
+
+async def test_uploading_duplicate_basenames_in_one_call_is_refused(app: App, api, tmp_path: Path):
+    for name in ("fig2", "fig4"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "README.md").write_text(name)
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(200, json={}))
+
+    with pytest.raises(ToolError, match="same name \\(README\\.md\\)"):
+        await build_server(app).call_tool(
+            "create_conversation",
+            {
+                "content": "compare",
+                "mode": "act",
+                "files": ["fig2/README.md", "fig4/README.md"],
+            },
+        )
+    assert not uploads.called
+
+
+async def test_hidden_parent_folder_for_output_file_says_not_written(app: App, api):
+    with pytest.raises(ToolError, match="not written"):
+        await build_server(app).call_tool(
+            "read_conversation", {"conversation_id": "c1", "output_file": ".tmp/plan.json"}
+        )
+    assert not api.calls

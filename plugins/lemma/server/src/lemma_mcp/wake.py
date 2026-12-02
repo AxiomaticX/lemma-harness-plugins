@@ -2,18 +2,95 @@
 
 import asyncio
 import json
+import re
 import sys
+import uuid
+from pathlib import Path
 from typing import Any
+
+from filelock import FileLock
 
 from .auth import Session
 from .client import LemmaClient
 from .client.runs import CHUNK_SECONDS, RETRY_SECONDS, RUNNING, wait, wait_window
-from .config import TARGET, data_dir
+from .config import TARGET, data_dir, write_json_atomic
 from .errors import LemmaError
 
 DEFAULT_MINUTES = 60
 MAX_MINUTES = 23 * 60
 WAKE_CLAUDE = 2
+SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+LOCK_TIMEOUT_SECONDS = 5
+
+
+def watchers_dir(base: Path | None = None) -> Path:
+    return (base or data_dir()) / "watchers"
+
+
+def _state_file(root: Path, conversation_id: str) -> Path | None:
+    if not SAFE_ID.fullmatch(conversation_id):
+        return None
+    return root / f"{conversation_id}.json"
+
+
+def _read_state(path: Path) -> dict[str, Any]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _state_lock(path: Path) -> FileLock:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(path.with_suffix(".lock"), timeout=LOCK_TIMEOUT_SECONDS)
+
+
+def track_started(root: Path, conversation_id: str, run_id: str) -> None:
+    """Record ``run_id`` as the session's active run, superseding any earlier watcher."""
+    path = _state_file(root, conversation_id)
+    if path is None:
+        return
+    with _state_lock(path):
+        write_json_atomic(path, {"run_id": run_id, "done": False, "watcher": None})
+
+
+def mark_done(root: Path, conversation_id: str, run_id: str) -> None:
+    """Dismiss any watcher for ``run_id`` once its outcome is known, without clobbering a newer
+    run."""
+    path = _state_file(root, conversation_id)
+    if path is None:
+        return
+    with _state_lock(path):
+        state = _read_state(path)
+        if state and state.get("run_id") != run_id:
+            return
+        write_json_atomic(path, {"run_id": run_id, "done": True, "watcher": None})
+
+
+def claim(root: Path, conversation_id: str, run_id: str, token: str) -> bool:
+    """Claim watcher ownership for ``run_id``, returning False if it already ended or was
+    superseded."""
+    path = _state_file(root, conversation_id)
+    if path is None:
+        return True
+    with _state_lock(path):
+        state = _read_state(path)
+        if state.get("run_id") == run_id and state.get("done"):
+            return False
+        if state.get("run_id") not in (None, run_id) and not state.get("done"):
+            return False
+        write_json_atomic(path, {"run_id": run_id, "done": False, "watcher": token})
+        return True
+
+
+def is_current(root: Path, conversation_id: str, run_id: str, token: str) -> bool:
+    """Whether this watcher is still the sole active watcher for ``run_id``."""
+    path = _state_file(root, conversation_id)
+    if path is None:
+        return True
+    state = _read_state(path)
+    return state.get("run_id") == run_id and not state.get("done") and state.get("watcher") == token
 
 
 def hook_run(event: dict[str, Any]) -> tuple[str, str, float] | None:
@@ -71,8 +148,27 @@ def stopped_line(conversation_id: str, run_id: str, why: str) -> str:
     return f"Stopped waiting for Lemma run {run_id} in session {conversation_id}: {why}"
 
 
-async def follow(client: LemmaClient, conversation_id: str, run_id: str, window: float) -> str:
-    """The line to wake Claude with: how the run ended, or that it is still going."""
+async def follow(
+    client: LemmaClient,
+    conversation_id: str,
+    run_id: str,
+    window: float,
+    *,
+    watchers: Path | None = None,
+) -> str | None:
+    """The line to wake Claude with, or None when this watcher was superseded or dismissed."""
+    token = uuid.uuid4().hex if watchers is not None else None
+    if (
+        watchers is not None
+        and token is not None
+        and not claim(watchers, conversation_id, run_id, token)
+    ):
+        return None
+    should_stop = (
+        (lambda: not is_current(watchers, conversation_id, run_id, token))
+        if watchers is not None and token is not None
+        else None
+    )
     try:
         ended = await wait_window(
             client,
@@ -82,12 +178,23 @@ async def follow(client: LemmaClient, conversation_id: str, run_id: str, window:
             chunk_seconds=CHUNK_SECONDS,
             retry_seconds=RETRY_SECONDS,
             wait_fn=wait,
+            should_stop=should_stop,
         )
     except LemmaError as e:
-        return stopped_line(conversation_id, run_id, str(e))
+        return (
+            None if should_stop and should_stop() else stopped_line(conversation_id, run_id, str(e))
+        )
     except Exception:
-        return stopped_line(conversation_id, run_id, "Lemma's reply could not be read.")
+        return (
+            None
+            if should_stop and should_stop()
+            else stopped_line(conversation_id, run_id, "Lemma's reply could not be read.")
+        )
+    if should_stop is not None and should_stop():
+        return None
     if ended.outcome != RUNNING:
+        if watchers is not None:
+            mark_done(watchers, conversation_id, run_id)
         return finished_line(conversation_id, run_id, ended.outcome)
     return still_running_line(conversation_id, run_id, window)
 
@@ -97,5 +204,8 @@ def main() -> None:
     if found is None:
         return
     client = LemmaClient(Session(TARGET, data_dir(), interactive=False))
-    print(asyncio.run(follow(client, *found)), flush=True)
+    line = asyncio.run(follow(client, *found, watchers=watchers_dir()))
+    if line is None:
+        return
+    print(line, flush=True)
     sys.exit(WAKE_CLAUDE)

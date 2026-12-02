@@ -143,3 +143,88 @@ async def test_a_network_or_server_failure_is_retried_rather_than_ending_the_wai
     monkeypatch.setattr(wake, "RETRY_SECONDS", 0)
 
     assert await wake.follow(None, "c1", "r1", 3600) == wake.finished_line("c1", "r1", "answered")
+
+
+async def test_a_run_already_marked_done_is_not_watched(monkeypatch, tmp_path):
+    calls = 0
+
+    async def fake_wait(*_args):
+        nonlocal calls
+        calls += 1
+        return RunResult("running", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.mark_done(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) is None
+    assert calls == 0
+
+
+async def test_a_superseded_run_stays_quiet(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        wake.track_started(tmp_path, "c1", "r2")
+        return RunResult("running", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) is None
+
+
+async def test_a_late_watcher_for_an_older_run_never_starts(monkeypatch, tmp_path):
+    calls = 0
+
+    async def fake_wait(*_args):
+        nonlocal calls
+        calls += 1
+        return RunResult("running", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r2")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) is None
+    assert calls == 0
+
+
+async def test_a_run_dismissed_while_waiting_stays_quiet(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        wake.mark_done(tmp_path, "c1", "r1")
+        return RunResult("answered", "42")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) is None
+
+
+async def test_a_newer_watcher_for_the_same_run_supersedes_the_older_one(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        assert wake.claim(tmp_path, "c1", "r1", "newer-watcher")
+        return RunResult("running", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) is None
+
+
+async def test_finishing_a_run_marks_it_done_so_a_second_watcher_stays_quiet(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        return RunResult("answered", "42")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) == wake.finished_line(
+        "c1", "r1", "answered"
+    )
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) is None
+
+
+def test_marking_an_older_run_done_does_not_clobber_a_newer_run(tmp_path):
+    wake.track_started(tmp_path, "c1", "r2")
+    assert wake.claim(tmp_path, "c1", "r2", "w2")
+
+    wake.mark_done(tmp_path, "c1", "r1")
+
+    assert wake.is_current(tmp_path, "c1", "r2", "w2")

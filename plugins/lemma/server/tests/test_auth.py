@@ -211,3 +211,52 @@ async def test_logout_forgets_the_refresh_token_and_revokes_it(signed_in: Sessio
 
     assert signed_in.store.get() is None
     assert revoke.called
+
+
+async def test_ssh_sign_in_completes_from_a_pasted_callback_url(tmp_path: Path, api):
+    session = Session(TARGET, tmp_path, open_browser=lambda _url: False)
+    api.post(TOKEN_URL).mock(return_value=token_response(refresh="rt-ssh"))
+
+    with pytest.raises(NotLoggedInError, match="callback_url") as raised:
+        await session.access_token()
+    url = str(raised.value).split("browser: ")[1].split(" ")[0]
+    query = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+    pasted = f"{query['redirect_uri']}?code=ssh-code&state={query['state']}"
+
+    await session.complete_login_from_url(pasted)
+
+    assert await session.access_token() == "at-1"
+    assert session.store.get() == "rt-ssh"
+
+
+async def test_pasted_callback_url_with_wrong_state_is_rejected(tmp_path: Path):
+    session = Session(TARGET, tmp_path, open_browser=lambda _url: False)
+
+    with pytest.raises(NotLoggedInError):
+        await session.access_token()
+    with pytest.raises(NotLoggedInError, match="did not match"):
+        await session.complete_login_from_url("http://127.0.0.1:47815/callback?code=x&state=wrong")
+    assert session._pending_login is not None
+    session._pending_login.cancel()
+
+
+def test_token_store_falls_back_to_private_file_without_a_keyring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from keyring.errors import NoKeyringError
+
+    from lemma_mcp.auth import TokenStore
+
+    def broken(*_args, **_kwargs):
+        raise NoKeyringError("headless")
+
+    monkeypatch.setattr("lemma_mcp.auth.keyring.get_password", broken)
+    monkeypatch.setattr("lemma_mcp.auth.keyring.set_password", broken)
+    monkeypatch.setattr("lemma_mcp.auth.keyring.delete_password", broken)
+
+    store = TokenStore(TARGET, tmp_path)
+    assert store.get() is None
+    store.set("rt-headless")
+    assert store.get() == "rt-headless"
+    store.clear()
+    assert store.get() is None

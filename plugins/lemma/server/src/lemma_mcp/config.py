@@ -65,16 +65,21 @@ def load_settings(data_dir: Path) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def save_settings(data_dir: Path, updates: dict[str, Any]) -> dict[str, Any]:
-    """Merge ``updates`` into ``data_dir/config.json`` atomically and return the stored settings."""
-    data_dir.mkdir(parents=True, exist_ok=True)
-    merged = {**load_settings(data_dir), **updates}
-    fd, tmp = tempfile.mkstemp(dir=data_dir, prefix=f".{CONFIG_FILENAME}.", suffix=".tmp")
+def write_json_atomic(path: Path, data: Any) -> None:
+    """Write JSON to ``path`` atomically via a private temp file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(merged, indent=2) + "\n")
-        os.replace(tmp, data_dir / CONFIG_FILENAME)
+            f.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+def save_settings(data_dir: Path, updates: dict[str, Any]) -> dict[str, Any]:
+    """Merge ``updates`` into ``data_dir/config.json`` atomically and return the stored settings."""
+    merged = {**load_settings(data_dir), **updates}
+    write_json_atomic(data_dir / CONFIG_FILENAME, merged)
     return merged

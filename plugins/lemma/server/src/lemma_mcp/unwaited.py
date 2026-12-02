@@ -30,6 +30,16 @@ def record(root: Path, caller: str, conversation_id: str, run_id: str) -> None:
     if path is None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Only one run can be active per Lemma session, so supersede earlier ones for it.
+    for existing in path.parent.glob("*.json"):
+        if existing == path:
+            continue
+        try:
+            item = json.loads(existing.read_text())
+        except (OSError, ValueError):
+            continue
+        if item.get("conversation_id") == conversation_id:
+            existing.unlink(missing_ok=True)
     path.write_text(json.dumps({"conversation_id": conversation_id, "run_id": run_id}))
 
 
