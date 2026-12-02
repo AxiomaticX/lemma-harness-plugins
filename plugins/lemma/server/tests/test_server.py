@@ -825,6 +825,9 @@ async def test_files_in_the_workspace_the_client_shares_are_sent(
 ):
     workspace = _beside(tmp_path, "workspace")
     api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(200, json={"files": []})
+    )
     uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(500))
     elicit, asked = _answering("decline")
 
@@ -845,6 +848,9 @@ async def test_a_file_outside_the_project_is_sent_only_once_the_user_allows_it(
 ):
     outside = _beside(tmp_path, "outside") / "data.csv"
     api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(200, json={"files": []})
+    )
     uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(500))
     elicit, asked = _answering("accept")
 
@@ -1613,6 +1619,44 @@ async def test_remembering_an_outside_download_folder_skips_future_prompts_and_p
     monkeypatch.setenv("LEMMA_DATA_DIR", str(settings_dir))
     monkeypatch.delenv("LEMMA_ALLOWED_DIRS", raising=False)
     assert outside.resolve() in App.from_env().allowed_dirs
+
+
+async def test_uploading_a_file_that_collides_with_an_existing_session_file_is_refused(
+    app: App, api, tmp_path: Path
+):
+    (tmp_path / "README.md").write_text("fig 2")
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(
+            200, json={"files": [{"id": "f1", "name": "README.md", "download_url": "https://s/1"}]}
+        )
+    )
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(200, json={}))
+
+    with pytest.raises(ToolError, match="already has file\\(s\\) named README\\.md"):
+        await build_server(app).call_tool(
+            "send_message",
+            {"conversation_id": "c1", "content": "add readme", "files": ["README.md"]},
+        )
+    assert not uploads.called
+
+
+async def test_uploading_duplicate_basenames_in_one_call_is_refused(app: App, api, tmp_path: Path):
+    for name in ("fig2", "fig4"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "README.md").write_text(name)
+    uploads = api.post("https://api.test/files/").mock(return_value=httpx.Response(200, json={}))
+
+    with pytest.raises(ToolError, match="same name \\(README\\.md\\)"):
+        await build_server(app).call_tool(
+            "create_conversation",
+            {
+                "content": "compare",
+                "mode": "act",
+                "files": ["fig2/README.md", "fig4/README.md"],
+            },
+        )
+    assert not uploads.called
 
 
 async def test_hidden_parent_folder_for_output_file_says_not_written(app: App, api):

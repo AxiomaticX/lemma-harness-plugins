@@ -38,7 +38,8 @@ colleague: the goal, what you already know, and what a good result looks like. C
   runs, and what each machine costs. The machine is fixed once a session starts. Choose
   any of these only when the user asks.
 - Pass local files in `files`, as paths. Relative paths resolve against the project directory.
-  They are uploaded first and land in the session's workspace.
+  They are uploaded first and land in the session's workspace by filename — rename files before
+  uploading if another file in the session already has the same name.
   Files outside the workspace, the project and `LEMMA_ALLOWED_DIRS` are sent only once the user
   allows it in a prompt; hidden ones such as `.env` or `.ssh` never are. If a file is refused,
   tell the user why; do not retry it or copy it somewhere else to get around it.

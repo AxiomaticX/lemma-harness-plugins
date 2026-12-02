@@ -952,6 +952,31 @@ def build_server(app: App) -> MCPServer:
 
     PlanConsent = Annotated[ElicitationResult[Allow], Resolve(plan_consent)]
 
+    async def _check_upload_collisions(
+        conversation_id: Id, paths: list[Path], *, check_remote: bool
+    ) -> None:
+        seen_names: set[str] = set()
+        dupes = sorted({p.name for p in paths if p.name in seen_names or seen_names.add(p.name)})
+        if dupes:
+            listed = ", ".join(dupes)
+            raise ToolError(
+                f"Cannot upload multiple files with the same name ({listed}); "
+                "rename them before uploading."
+            )
+        if not check_remote:
+            return
+        try:
+            existing = await remote_files.list_files(app.client, conversation_id)
+        except NotFoundError:
+            existing = []
+        colliding = sorted({p.name for p in paths} & {f.name for f in existing})
+        if colliding:
+            listed = ", ".join(colliding)
+            raise ToolError(
+                f"This session already has file(s) named {listed}. Uploading would overwrite "
+                "them; rename the local file(s) before uploading."
+            )
+
     async def send(
         conversation_id: Id,
         content: str | None,
@@ -959,6 +984,8 @@ def build_server(app: App) -> MCPServer:
         settings: dict[str, Any],
         workspace: ListRootsResult,
         consent: ElicitationResult[AllowPath],
+        *,
+        check_remote_collisions: bool = False,
     ) -> str:
         allow, folders = _allowed(consent), _folders(workspace)
         located = [app.locate(p, folders) for p in files or []]
@@ -967,6 +994,10 @@ def build_server(app: App) -> MCPServer:
             for path, inside in located:
                 if not inside:
                     app.remember_allowed_dir(path.parent)
+        if paths:
+            await _check_upload_collisions(
+                conversation_id, paths, check_remote=check_remote_collisions
+            )
         file_ids = await remote_files.upload(app.client, paths) if paths else []
         chosen = {key: value for key, value in settings.items() if value is not None}
         return await runs.send(app.client, conversation_id, content, file_ids, chosen)
@@ -1014,7 +1045,15 @@ def build_server(app: App) -> MCPServer:
         _allowed(consent)
         _plan_allowed(plan_consent)
         settings = {"mode": mode, "model": model, "provider": provider}
-        run_id = await send(conversation_id, content, files, settings, workspace, consent)
+        run_id = await send(
+            conversation_id,
+            content,
+            files,
+            settings,
+            workspace,
+            consent,
+            check_remote_collisions=True,
+        )
         return started(conversation_id, run_id, caller)
 
     @tool(description=ANSWER_QUESTIONS + wake, annotations=ADDITIVE)
