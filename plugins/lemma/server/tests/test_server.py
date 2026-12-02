@@ -1445,6 +1445,80 @@ async def test_the_readme_read_only_allowlist_matches_the_read_only_tools(app: A
     assert documented == read_only
 
 
+async def test_a_unique_short_run_id_prefix_resolves_across_restarts(app: App, api, tmp_path: Path):
+    full_id = "28d5402b-1234-4567-89ab-cdef01234567"
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(
+            202, json={"active": True, "run_id": full_id, "started_at": None}
+        )
+    )
+    api.get(f"https://api.test/conversations/c1/runs/{full_id}").mock(
+        return_value=httpx.Response(200, json={"outcome": "answered", "answer": "42"})
+    )
+    persisted = replace(app, settings_dir=tmp_path)
+
+    await build_server(persisted).call_tool(
+        "send_message", {"conversation_id": "c1", "content": "go"}
+    )
+    # A fresh App instance with the same settings_dir still resolves the 8-char prefix.
+    restarted = replace(app, settings_dir=tmp_path)
+    result = _structured(
+        await build_server(restarted).call_tool(
+            "get_result", {"conversation_id": "c1", "run_id": "28d5402b"}
+        )
+    )
+
+    assert result["outcome"] == "answered"
+    assert result["answer"] == "42"
+
+
+async def test_an_ambiguous_short_run_id_prefix_lists_the_matching_runs(app: App, api):
+    first = "28d5402b-1111-4567-89ab-cdef01234567"
+    second = "28d59999-2222-4567-89ab-cdef01234567"
+    app.remember_run("c1", first)
+    app.remember_run("c1", second)
+
+    with pytest.raises(ToolError, match="matches more than one run") as exc:
+        await build_server(app).call_tool("get_result", {"conversation_id": "c1", "run_id": "28d5"})
+    assert first in str(exc.value) and second in str(exc.value)
+    assert not api.calls
+
+
+async def test_an_unknown_short_run_id_says_the_full_uuid_is_required(app: App, api):
+    api.get("https://api.test/conversations/c1/runs/28d5402b").mock(
+        return_value=httpx.Response(404, json={"detail": "Run not found."})
+    )
+
+    with pytest.raises(ToolError, match="full run_id UUID"):
+        await build_server(app).call_tool(
+            "get_result", {"conversation_id": "c1", "run_id": "28d5402b"}
+        )
+
+
+async def test_wait_for_result_with_a_short_prefix_returns_the_full_run_id_while_running(
+    app: App, monkeypatch: pytest.MonkeyPatch
+):
+    full_id = "28d5402b-1234-4567-89ab-cdef01234567"
+    app.remember_run("c1", full_id)
+    seen: list[str] = []
+
+    async def fake_wait(_client, _conversation_id: str, run_id: str, _timeout: float):
+        seen.append(run_id)
+        return RunResult("running", None)
+
+    monkeypatch.setattr("lemma_mcp.server.runs.wait", fake_wait)
+
+    result = _structured(
+        await build_server(app).call_tool(
+            "wait_for_result", {"conversation_id": "c1", "run_id": "28d5402b"}
+        )
+    )
+
+    assert seen == [full_id]
+    assert result["run_id"] == full_id
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 def test_check_uv_stays_quiet_when_uv_is_on_path_and_warns_when_missing(tmp_path: Path):
     plugin = Path(__file__).parents[2]

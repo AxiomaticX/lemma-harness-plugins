@@ -43,7 +43,8 @@ colleague: the goal, what you already know, and what a good result looks like. C
   allows it in a prompt; hidden ones such as `.env` or `.ssh` never are. If a file is refused,
   tell the user why; do not retry it or copy it somewhere else to get around it.
 
-Both return `conversation_id`, `run_id` and `url`. Keep all three.
+Both return `conversation_id`, `run_id` and `url`. Keep all three as full UUIDs (do not shorten
+them).
 
 ## Pick up an earlier session
 

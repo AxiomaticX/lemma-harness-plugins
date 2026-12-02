@@ -4,10 +4,11 @@ import functools
 import inspect
 import json
 import os
+import re
 import uuid
 import webbrowser
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from urllib.parse import urlparse
@@ -35,6 +36,7 @@ from .config import (
     find_choice,
     load_settings,
     save_settings,
+    write_json_atomic,
 )
 from .errors import LemmaError, NotFoundError
 
@@ -42,6 +44,9 @@ MAX_WAIT_SECONDS = 600
 WAKE_AFTER_MINUTES = 60
 MAX_WAKE_MINUTES = 23 * 60
 DEFAULT_MAX_OUTPUT_CHARS = 40_000
+RECENT_RUNS_FILENAME = "recent_runs.json"
+MAX_RECENT_RUNS = 50
+SHORT_UUID_PREFIX = re.compile(r"^[0-9a-fA-F]{4,31}$")
 READ_ONLY = ToolAnnotations(
     read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True
 )
@@ -329,6 +334,7 @@ class App:
     watchers_dir: Path | None = None
     fallback_dir: Path | None = None
     scratch_dir: Path | None = None
+    known_runs: dict[str, list[str]] = field(default_factory=dict)
 
     @classmethod
     def from_env(cls) -> "App":
@@ -450,6 +456,53 @@ class App:
             return None
         fix = ANTIGRAVITY_FIX_SETTINGS if self.antigravity else FIX_SETTINGS
         return f"The plugin did not recognize the {' or the '.join(ignored)}. {fix}"
+
+    def _load_recent_runs(self) -> dict[str, list[str]]:
+        if self.settings_dir is None:
+            return {}
+        path = self.settings_dir / RECENT_RUNS_FILENAME
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(loaded, dict):
+            return {}
+        return {
+            str(k): [str(item) for item in v if isinstance(item, str)]
+            for k, v in loaded.items()
+            if isinstance(v, list)
+        }
+
+    def remember_run(self, conversation_id: str, run_id: str) -> None:
+        """Keep recent full run ids per session so unique short prefixes resolve."""
+        seen = [r for r in self.known_runs.get(conversation_id, []) if r != run_id]
+        seen.append(run_id)
+        self.known_runs[conversation_id] = seen[-MAX_RECENT_RUNS:]
+        if self.settings_dir is not None:
+            stored = self._load_recent_runs()
+            merged = [r for r in stored.get(conversation_id, []) if r != run_id]
+            merged.append(run_id)
+            stored[conversation_id] = merged[-MAX_RECENT_RUNS:]
+            write_json_atomic(self.settings_dir / RECENT_RUNS_FILENAME, stored)
+
+    def resolve_run_id(self, conversation_id: str, run_id: str) -> str:
+        """Expand a unique short run-id prefix seen in this session, or return ``run_id`` as is."""
+        seen = list(self.known_runs.get(conversation_id, []))
+        for saved in self._load_recent_runs().get(conversation_id, []):
+            if saved not in seen:
+                seen.append(saved)
+        if run_id in seen:
+            return run_id
+        matches = [full for full in seen if full.startswith(run_id)]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            listed = ", ".join(matches)
+            raise ToolError(
+                f"Run id prefix {run_id!r} matches more than one run in this session ({listed}); "
+                "pass the full run_id."
+            )
+        return run_id
 
     def _project(self, workspace: tuple[Path, ...]) -> tuple[Path, ...]:
         """The project folders: CLAUDE_PROJECT_DIR, or, only when the client reports no
@@ -745,11 +798,26 @@ def build_server(app: App) -> MCPServer:
             unwaited.record(app.unwaited_dir, caller, conversation_id, run_id)
 
     def started(conversation_id: Id, run_id: Id, caller: str | None) -> dict[str, Any]:
+        app.remember_run(conversation_id, run_id)
         unwaited_run(caller, conversation_id, run_id)
         if app.watchers_dir is not None:
             wake_hook.track_started(app.watchers_dir, conversation_id, run_id)
         url = app.target.conversation_url(conversation_id)
         return {"conversation_id": conversation_id, "run_id": run_id, "url": url}
+
+    async def call_with_run_id(
+        conversation_id: Id, run_id: Id, fn: Callable[[str], Awaitable[Any]]
+    ) -> tuple[str, Any]:
+        full_id = app.resolve_run_id(conversation_id, run_id)
+        try:
+            return full_id, await fn(full_id)
+        except LemmaError as e:
+            if full_id == run_id and SHORT_UUID_PREFIX.fullmatch(run_id):
+                raise LemmaError(
+                    f"{e} Pass the full run_id UUID returned when the run started "
+                    "(short prefixes only resolve for runs started in this plugin)."
+                ) from e
+            raise
 
     def linked(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
@@ -900,7 +968,11 @@ def build_server(app: App) -> MCPServer:
         wake_after_minutes: int = WAKE_AFTER_MINUTES,
         caller: Caller = None,
     ) -> dict[str, Any]:
-        resumed = await runs.answer(app.client, conversation_id, run_id, list(map(dict, answers)))
+        _, resumed = await call_with_run_id(
+            conversation_id,
+            run_id,
+            lambda full: runs.answer(app.client, conversation_id, full, list(map(dict, answers))),
+        )
         return started(conversation_id, resumed, caller)
 
     @tool(annotations=READ_ONLY)
@@ -1026,30 +1098,43 @@ def build_server(app: App) -> MCPServer:
             else:
                 minutes = max(1, min(wake_after_minutes, MAX_WAKE_MINUTES))
                 window = float(minutes * 60)
-            if app.unwaited_dir is not None and caller:
-                unwaited.clear(app.unwaited_dir, caller, run_id)
-            ended = await runs.wait_window(app.client, conversation_id, run_id, window)
+
+            async def _wait_ag(full: str) -> runs.RunResult:
+                if app.unwaited_dir is not None and caller:
+                    unwaited.clear(app.unwaited_dir, caller, full)
+                return await runs.wait_window(app.client, conversation_id, full, window)
+
+            full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_ag)
             if ended.outcome == runs.RUNNING:
-                unwaited_run(caller, conversation_id, run_id)
+                unwaited_run(caller, conversation_id, full_id)
             return outcome(conversation_id, ended)
         requested = MAX_WAIT_SECONDS if timeout_s is None else timeout_s
         timeout = max(0, min(requested, MAX_WAIT_SECONDS))
-        if app.watchers_dir is not None:
-            wake_hook.track_started(app.watchers_dir, conversation_id, run_id)
-        ended = await runs.wait(app.client, conversation_id, run_id, timeout)
+
+        async def _wait_claude(full: str) -> runs.RunResult:
+            if app.watchers_dir is not None:
+                wake_hook.track_started(app.watchers_dir, conversation_id, full)
+            return await runs.wait(app.client, conversation_id, full, timeout)
+
+        full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_claude)
         if ended.outcome != runs.RUNNING and app.watchers_dir is not None:
-            wake_hook.mark_done(app.watchers_dir, conversation_id, run_id)
-        return outcome(conversation_id, ended)
+            wake_hook.mark_done(app.watchers_dir, conversation_id, full_id)
+        result = outcome(conversation_id, ended)
+        if full_id != run_id and ended.outcome == runs.RUNNING:
+            result["run_id"] = full_id
+        return result
 
     @tool(capped=True, annotations=READ_ONLY)
     async def get_result(conversation_id: Id, run_id: Id, caller: Caller = None) -> dict[str, Any]:
         """Report a run's outcome now, without waiting. Outcomes are as for wait_for_result."""
-        ended = await runs.result(app.client, conversation_id, run_id)
+        full_id, ended = await call_with_run_id(
+            conversation_id, run_id, lambda full: runs.result(app.client, conversation_id, full)
+        )
         if ended.outcome != runs.RUNNING:
             if app.watchers_dir is not None:
-                wake_hook.mark_done(app.watchers_dir, conversation_id, run_id)
+                wake_hook.mark_done(app.watchers_dir, conversation_id, full_id)
             if app.unwaited_dir is not None and caller:
-                unwaited.clear(app.unwaited_dir, caller, run_id)
+                unwaited.clear(app.unwaited_dir, caller, full_id)
         return outcome(conversation_id, ended)
 
     @tool(annotations=READ_ONLY)
