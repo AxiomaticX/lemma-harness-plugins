@@ -13,6 +13,7 @@ from mcp_types import ElicitResult, ListRootsResult, Root
 
 from lemma_mcp.client import LemmaClient
 from lemma_mcp.client.runs import RunResult
+from lemma_mcp.errors import NotFoundError
 from lemma_mcp.server import App, build_server
 
 
@@ -1235,14 +1236,35 @@ async def test_claude_code_dismisses_watchers_on_finished_get_result_and_wait(
     wake.track_started(watchers, "c1", "r2")
     assert wake.claim(watchers, "c1", "r2", "w3")
 
-    async def fake_wait(_client, _conversation_id: str, _run_id: str, _timeout: float):
-        # Foreground wait cancels any older background watcher immediately.
-        assert not wake.is_current(watchers, "c1", "r2", "w3")
+    async def fake_wait(_client, _conversation_id: str, run_id: str, _timeout: float):
+        if run_id == "r1":
+            return RunResult("answered", "old")
+        if run_id == "r-bad":
+            raise NotFoundError("not found")
+        if run_id == "r2-still":
+            return RunResult("running", None)
         return RunResult("answered", "done")
 
     monkeypatch.setattr("lemma_mcp.server.runs.wait", fake_wait)
+
+    # Waiting on an older run or a failing wait must not clobber the active watcher for r2.
+    await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r1"})
+    assert wake.is_current(watchers, "c1", "r2", "w3")
+    with pytest.raises(ToolError, match="not found"):
+        await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r-bad"})
+    assert wake.is_current(watchers, "c1", "r2", "w3")
+
+    # Waiting on the active run until it finishes dismisses its watcher and prevents new claims.
     await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2"})
+    assert not wake.is_current(watchers, "c1", "r2", "w3")
     assert not wake.claim(watchers, "c1", "r2", "w4")
+
+    # A wait that confirms a run is still running hands off to the fresh PostToolUse watcher.
+    wake.track_started(watchers, "c1", "r2-still")
+    assert wake.claim(watchers, "c1", "r2-still", "w5")
+    await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2-still"})
+    assert not wake.is_current(watchers, "c1", "r2-still", "w5")
+    assert wake.claim(watchers, "c1", "r2-still", "w6")
 
 
 SETTING_ENV_VARS = (

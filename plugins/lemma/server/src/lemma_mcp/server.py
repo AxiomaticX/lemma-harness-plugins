@@ -1207,14 +1207,16 @@ def build_server(app: App) -> MCPServer:
         requested = MAX_WAIT_SECONDS if timeout_s is None else timeout_s
         timeout = max(0, min(requested, MAX_WAIT_SECONDS))
 
-        async def _wait_claude(full: str) -> runs.RunResult:
-            if app.watchers_dir is not None:
-                wake_hook.track_started(app.watchers_dir, conversation_id, full)
-            return await runs.wait(app.client, conversation_id, full, timeout)
-
-        full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_claude)
-        if ended.outcome != runs.RUNNING and app.watchers_dir is not None:
-            wake_hook.mark_done(app.watchers_dir, conversation_id, full_id)
+        full_id, ended = await call_with_run_id(
+            conversation_id,
+            run_id,
+            lambda full: runs.wait(app.client, conversation_id, full, timeout),
+        )
+        if app.watchers_dir is not None:
+            if ended.outcome == runs.RUNNING:
+                wake_hook.track_started(app.watchers_dir, conversation_id, full_id)
+            else:
+                wake_hook.mark_done(app.watchers_dir, conversation_id, full_id)
         result = outcome(conversation_id, ended)
         if full_id != run_id and ended.outcome == runs.RUNNING:
             result["run_id"] = full_id
