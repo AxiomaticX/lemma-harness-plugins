@@ -5,6 +5,7 @@ import inspect
 import json
 import os
 import re
+import sys
 import uuid
 import webbrowser
 from collections.abc import Awaitable, Callable
@@ -345,9 +346,7 @@ class App:
         settings_dir = data_dir()
         all_saved = load_settings(settings_dir)
         saved = all_saved if antigravity else {}
-        saved_allowed = [
-            Path(p) for p in all_saved.get("allowed_dirs", []) if isinstance(p, str) and p
-        ]
+        saved_allowed = _saved_allowed_dirs(all_saved)
         typed_model = os.environ.get("LEMMA_DEFAULT_MODEL") or saved.get("default_model") or ""
         typed_machine = (
             os.environ.get("LEMMA_DEFAULT_MACHINE") or saved.get("default_machine") or ""
@@ -629,6 +628,25 @@ class App:
             return f"The whole output, {len(text)} characters, is saved to {path}."
 
 
+def _saved_allowed_dirs(settings: dict[str, Any]) -> list[Path]:
+    """The folders the user chose to remember. Only a list of absolute paths counts: a value of
+    any other shape allows nothing, as iterating a string would allow ``/``."""
+    stored = settings.get("allowed_dirs")
+    if not isinstance(stored, list):
+        return []
+    folders = [Path(p).expanduser() for p in stored if isinstance(p, str) and p]
+    return [folder for folder in folders if folder.is_absolute()]
+
+
+def _best_effort(note: Callable[..., None], *args: Any) -> None:
+    """Keep a local note about a run without letting it fail the tool. The run already exists in
+    Lemma, so an error here would lose its id and invite a second, charged run."""
+    try:
+        note(*args)
+    except OSError as e:  # includes a lock that timed out
+        print(f"lemma-mcp: {note.__name__} failed: {e}", file=sys.stderr)
+
+
 class Allow(BaseModel):
     allow: bool = Field(description="Allow it")
 
@@ -846,13 +864,13 @@ def build_server(app: App) -> MCPServer:
 
     def unwaited_run(caller: str | None, conversation_id: str, run_id: str) -> None:
         if app.unwaited_dir is not None and caller:
-            unwaited.record(app.unwaited_dir, caller, conversation_id, run_id)
+            _best_effort(unwaited.record, app.unwaited_dir, caller, conversation_id, run_id)
 
     def started(conversation_id: Id, run_id: Id, caller: str | None) -> dict[str, Any]:
-        app.remember_run(conversation_id, run_id)
+        _best_effort(app.remember_run, conversation_id, run_id)
         unwaited_run(caller, conversation_id, run_id)
         if app.watchers_dir is not None:
-            wake_hook.track_started(app.watchers_dir, conversation_id, run_id)
+            _best_effort(wake_hook.track_started, app.watchers_dir, conversation_id, run_id)
         url = app.target.conversation_url(conversation_id)
         return {"conversation_id": conversation_id, "run_id": run_id, "url": url}
 
@@ -1198,7 +1216,7 @@ def build_server(app: App) -> MCPServer:
 
             async def _wait_ag(full: str) -> runs.RunResult:
                 if app.unwaited_dir is not None and caller:
-                    unwaited.clear(app.unwaited_dir, caller, full)
+                    _best_effort(unwaited.clear, app.unwaited_dir, caller, full)
                 return await runs.wait_window(app.client, conversation_id, full, window)
 
             full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_ag)
@@ -1213,20 +1231,24 @@ def build_server(app: App) -> MCPServer:
             # The watcher keeps its ownership: a failed wait, or one on another run, costs nothing.
             if app.watchers_dir is None:
                 return await runs.wait(app.client, conversation_id, full, timeout)
-            wake_hook.hold(
-                app.watchers_dir, conversation_id, full, timeout + WAIT_HOLD_MARGIN_SECONDS
+            _best_effort(
+                wake_hook.hold,
+                app.watchers_dir,
+                conversation_id,
+                full,
+                timeout + WAIT_HOLD_MARGIN_SECONDS,
             )
             try:
                 return await runs.wait(app.client, conversation_id, full, timeout)
             finally:
-                wake_hook.release(app.watchers_dir, conversation_id, full)
+                _best_effort(wake_hook.release, app.watchers_dir, conversation_id, full)
 
         full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_claude)
         if app.watchers_dir is not None:
-            if ended.outcome == runs.RUNNING:
-                wake_hook.track_started(app.watchers_dir, conversation_id, full_id)
-            else:
-                wake_hook.mark_done(app.watchers_dir, conversation_id, full_id)
+            settle = (
+                wake_hook.track_started if ended.outcome == runs.RUNNING else wake_hook.mark_done
+            )
+            _best_effort(settle, app.watchers_dir, conversation_id, full_id)
         result = outcome(conversation_id, ended)
         if full_id != run_id and ended.outcome == runs.RUNNING:
             result["run_id"] = full_id
@@ -1240,9 +1262,9 @@ def build_server(app: App) -> MCPServer:
         )
         if ended.outcome != runs.RUNNING:
             if app.watchers_dir is not None:
-                wake_hook.mark_done(app.watchers_dir, conversation_id, full_id)
+                _best_effort(wake_hook.mark_done, app.watchers_dir, conversation_id, full_id)
             if app.unwaited_dir is not None and caller:
-                unwaited.clear(app.unwaited_dir, caller, full_id)
+                _best_effort(unwaited.clear, app.unwaited_dir, caller, full_id)
         return outcome(conversation_id, ended)
 
     @tool(annotations=READ_ONLY)

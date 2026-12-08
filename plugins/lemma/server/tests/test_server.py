@@ -1143,6 +1143,77 @@ def test_from_env_reads_the_allowed_folders(monkeypatch: pytest.MonkeyPatch, tmp
     assert App.from_env().allowed_dirs == (Path("/data/a"), Path("/data/b"))
 
 
+@pytest.mark.parametrize(
+    "stored",
+    ["/Users/me/data", None, 7, {"a": "/data"}, ["relative/dir", "", 3, None]],
+    ids=["string", "null", "number", "dict", "bad-entries"],
+)
+def test_from_env_ignores_remembered_folders_of_the_wrong_shape(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stored
+):
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("LEMMA_ALLOWED_DIRS", raising=False)
+    (tmp_path / "config.json").write_text(json.dumps({"allowed_dirs": stored}))
+
+    assert App.from_env().allowed_dirs == ()
+
+
+def test_from_env_keeps_the_absolute_remembered_folders(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("LEMMA_ALLOWED_DIRS", raising=False)
+    (tmp_path / "config.json").write_text(json.dumps({"allowed_dirs": ["/data/a", "b", "/data/c"]}))
+
+    assert App.from_env().allowed_dirs == (Path("/data/a"), Path("/data/c"))
+
+
+async def test_a_started_run_is_returned_even_when_its_local_notes_cannot_be_written(
+    app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    def refuse(*_args, **_kwargs):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr("lemma_mcp.server.write_json_atomic", refuse)
+    monkeypatch.setattr("lemma_mcp.server.wake_hook.track_started", refuse)
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
+    )
+    tracked = replace(app, settings_dir=tmp_path, watchers_dir=tmp_path / "watchers")
+
+    result = _structured(
+        await build_server(tracked).call_tool(
+            "send_message", {"conversation_id": "c1", "content": "go"}
+        )
+    )
+
+    assert result["run_id"] == "r1" and result["conversation_id"] == "c1"
+    assert "read-only file system" in capsys.readouterr().err
+
+
+async def test_a_run_is_reported_even_when_its_watcher_notes_cannot_be_written(
+    app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from filelock import Timeout
+
+    def stuck(*_args, **_kwargs):
+        raise Timeout("watcher.lock")
+
+    for name in ("hold", "release", "mark_done", "track_started"):
+        monkeypatch.setattr(f"lemma_mcp.server.wake_hook.{name}", stuck)
+    api.get("https://api.test/conversations/c1/runs/r1").mock(
+        return_value=httpx.Response(200, json={"outcome": "answered", "answer": "ok"})
+    )
+    server = build_server(replace(app, watchers_dir=tmp_path / "watchers"))
+
+    for name in ("wait_for_result", "get_result"):
+        result = _structured(
+            await server.call_tool(name, {"conversation_id": "c1", "run_id": "r1"})
+        )
+        assert result["outcome"] == "answered"
+
+
 @pytest.mark.parametrize(("harness", "antigravity"), [("antigravity", True), ("", False)])
 def test_from_env_knows_when_it_runs_under_antigravity(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, harness: str, antigravity: bool
