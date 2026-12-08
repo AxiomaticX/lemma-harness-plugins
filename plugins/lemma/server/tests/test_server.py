@@ -13,7 +13,7 @@ from mcp_types import ElicitResult, ListRootsResult, Root
 
 from lemma_mcp.client import LemmaClient
 from lemma_mcp.client.runs import RunResult
-from lemma_mcp.errors import NotFoundError
+from lemma_mcp.errors import NotFoundError, ServerError
 from lemma_mcp.server import App, build_server
 
 
@@ -1265,6 +1265,42 @@ async def test_claude_code_dismisses_watchers_on_finished_get_result_and_wait(
     await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2-still"})
     assert not wake.is_current(watchers, "c1", "r2-still", "w5")
     assert wake.claim(watchers, "c1", "r2-still", "w6")
+
+
+async def test_wait_for_result_holds_the_watcher_of_its_own_run_only_while_it_waits(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lemma_mcp import wake
+
+    watchers = tmp_path / "watchers"
+    server = build_server(replace(app, watchers_dir=watchers))
+    wake.track_started(watchers, "c1", "r2")
+    assert wake.claim(watchers, "c1", "r2", "w1")
+    held_during: dict[str, bool] = {}
+
+    async def fake_wait(_client, _conversation_id: str, run_id: str, _timeout: float):
+        held_during[run_id] = wake.is_held(watchers, "c1", "r2")
+        if run_id == "r2-fails":
+            raise NotFoundError("not found")
+        if run_id == "r2":
+            raise ServerError("Lemma returned an error: HTTP 503")
+        return RunResult("answered", "old")
+
+    monkeypatch.setattr("lemma_mcp.server.runs.wait", fake_wait)
+
+    # The live run's watcher is quiet while the wait covers it, and speaks again once it fails.
+    with pytest.raises(ToolError):
+        await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2"})
+    assert held_during["r2"]
+    assert not wake.is_held(watchers, "c1", "r2")
+    assert wake.is_current(watchers, "c1", "r2", "w1")
+
+    # A wait on another run never quiets it.
+    await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r1"})
+    with pytest.raises(ToolError):
+        await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2-fails"})
+    assert held_during == {"r2": True, "r1": False, "r2-fails": False}
+    assert wake.is_current(watchers, "c1", "r2", "w1")
 
 
 SETTING_ENV_VARS = (

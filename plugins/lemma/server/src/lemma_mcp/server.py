@@ -41,6 +41,7 @@ from .config import (
 from .errors import LemmaError, NotFoundError
 
 MAX_WAIT_SECONDS = 600
+WAIT_HOLD_MARGIN_SECONDS = 60
 WAKE_AFTER_MINUTES = 60
 MAX_WAKE_MINUTES = 23 * 60
 DEFAULT_MAX_OUTPUT_CHARS = 40_000
@@ -1207,11 +1208,20 @@ def build_server(app: App) -> MCPServer:
         requested = MAX_WAIT_SECONDS if timeout_s is None else timeout_s
         timeout = max(0, min(requested, MAX_WAIT_SECONDS))
 
-        full_id, ended = await call_with_run_id(
-            conversation_id,
-            run_id,
-            lambda full: runs.wait(app.client, conversation_id, full, timeout),
-        )
+        async def _wait_claude(full: str) -> runs.RunResult:
+            # This call reports the run itself, so its background watcher stays quiet meanwhile.
+            # The watcher keeps its ownership: a failed wait, or one on another run, costs nothing.
+            if app.watchers_dir is None:
+                return await runs.wait(app.client, conversation_id, full, timeout)
+            wake_hook.hold(
+                app.watchers_dir, conversation_id, full, timeout + WAIT_HOLD_MARGIN_SECONDS
+            )
+            try:
+                return await runs.wait(app.client, conversation_id, full, timeout)
+            finally:
+                wake_hook.release(app.watchers_dir, conversation_id, full)
+
+        full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_claude)
         if app.watchers_dir is not None:
             if ended.outcome == runs.RUNNING:
                 wake_hook.track_started(app.watchers_dir, conversation_id, full_id)

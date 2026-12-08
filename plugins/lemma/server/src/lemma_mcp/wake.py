@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -80,8 +81,48 @@ def claim(root: Path, conversation_id: str, run_id: str, token: str) -> bool:
             return False
         if state.get("run_id") not in (None, run_id) and not state.get("done"):
             return False
-        write_json_atomic(path, {"run_id": run_id, "done": False, "watcher": token})
+        claimed = {"run_id": run_id, "done": False, "watcher": token}
+        if state.get("run_id") == run_id and "held_until" in state:
+            claimed["held_until"] = state["held_until"]
+        write_json_atomic(path, claimed)
         return True
+
+
+def hold(root: Path, conversation_id: str, run_id: str, seconds: float) -> None:
+    """Keep the watcher for ``run_id`` quiet for ``seconds`` while a foreground wait covers the
+    same run. The watcher keeps its ownership, and a different or finished run is untouched."""
+    path = _state_file(root, conversation_id)
+    if path is None:
+        return
+    with _state_lock(path):
+        state = _read_state(path)
+        if state.get("run_id") != run_id or state.get("done"):
+            return
+        write_json_atomic(path, {**state, "held_until": time.time() + seconds})
+
+
+def release(root: Path, conversation_id: str, run_id: str) -> None:
+    """End a hold on ``run_id``, so its watcher speaks again if the run is still its own."""
+    path = _state_file(root, conversation_id)
+    if path is None:
+        return
+    with _state_lock(path):
+        state = _read_state(path)
+        if state.get("run_id") != run_id or "held_until" not in state:
+            return
+        del state["held_until"]
+        write_json_atomic(path, state)
+
+
+def is_held(root: Path, conversation_id: str, run_id: str) -> bool:
+    """Whether a foreground wait is covering ``run_id`` right now. A hold expires on its own, so
+    one left behind by a server that died cannot silence the watcher for good."""
+    path = _state_file(root, conversation_id)
+    if path is None:
+        return False
+    state = _read_state(path)
+    until = state.get("held_until")
+    return state.get("run_id") == run_id and isinstance(until, int | float) and until > time.time()
 
 
 def is_current(root: Path, conversation_id: str, run_id: str, token: str) -> bool:
@@ -156,7 +197,8 @@ async def follow(
     *,
     watchers: Path | None = None,
 ) -> str | None:
-    """The line to wake Claude with, or None when this watcher was superseded or dismissed."""
+    """The line to wake Claude with, or None when this watcher was superseded or dismissed, or
+    when a foreground wait_for_result is covering the run and will report it itself."""
     token = uuid.uuid4().hex if watchers is not None else None
     if (
         watchers is not None
@@ -169,6 +211,12 @@ async def follow(
         if watchers is not None and token is not None
         else None
     )
+
+    def quiet() -> bool:
+        if should_stop is not None and should_stop():
+            return True
+        return watchers is not None and is_held(watchers, conversation_id, run_id)
+
     try:
         ended = await wait_window(
             client,
@@ -181,22 +229,21 @@ async def follow(
             should_stop=should_stop,
         )
     except LemmaError as e:
-        return (
-            None if should_stop and should_stop() else stopped_line(conversation_id, run_id, str(e))
-        )
+        return None if quiet() else stopped_line(conversation_id, run_id, str(e))
     except Exception:
         return (
             None
-            if should_stop and should_stop()
+            if quiet()
             else stopped_line(conversation_id, run_id, "Lemma's reply could not be read.")
         )
     if should_stop is not None and should_stop():
         return None
+    held = watchers is not None and is_held(watchers, conversation_id, run_id)
     if ended.outcome != RUNNING:
         if watchers is not None:
             mark_done(watchers, conversation_id, run_id)
-        return finished_line(conversation_id, run_id, ended.outcome)
-    return still_running_line(conversation_id, run_id, window)
+        return None if held else finished_line(conversation_id, run_id, ended.outcome)
+    return None if held else still_running_line(conversation_id, run_id, window)
 
 
 def main() -> None:

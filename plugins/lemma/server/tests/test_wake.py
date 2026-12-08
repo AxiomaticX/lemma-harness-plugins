@@ -228,3 +228,83 @@ def test_marking_an_older_run_done_does_not_clobber_a_newer_run(tmp_path):
     wake.mark_done(tmp_path, "c1", "r1")
 
     assert wake.is_current(tmp_path, "c1", "r2", "w2")
+
+
+async def test_a_held_watcher_stays_quiet_when_the_run_finishes(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        return RunResult("answered", "42")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) is None
+    assert not wake.claim(tmp_path, "c1", "r1", "later")
+
+
+async def test_a_held_watcher_stays_quiet_when_its_window_ends(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        return RunResult("running", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) is None
+
+
+async def test_a_held_watcher_stays_quiet_when_it_fails(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        raise LemmaError("Lemma refused this.")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) is None
+
+
+async def test_a_released_watcher_speaks_again(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        wake.release(tmp_path, "c1", "r1")
+        return RunResult("answered", "42")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) == wake.finished_line(
+        "c1", "r1", "answered"
+    )
+
+
+async def test_a_hold_that_was_never_released_expires(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", -1)
+        return RunResult("answered", "42")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) == wake.finished_line(
+        "c1", "r1", "answered"
+    )
+
+
+def test_holding_keeps_the_watcher_and_leaves_other_runs_alone(tmp_path):
+    wake.track_started(tmp_path, "c1", "r2")
+    assert wake.claim(tmp_path, "c1", "r2", "w2")
+
+    wake.hold(tmp_path, "c1", "r1", 600)
+    assert not wake.is_held(tmp_path, "c1", "r2")
+    assert not wake.is_held(tmp_path, "c1", "r1")
+
+    wake.hold(tmp_path, "c1", "r2", 600)
+    assert wake.is_held(tmp_path, "c1", "r2")
+    assert wake.is_current(tmp_path, "c1", "r2", "w2")
+
+    wake.release(tmp_path, "c1", "r1")
+    assert wake.is_held(tmp_path, "c1", "r2")
+    wake.release(tmp_path, "c1", "r2")
+    assert not wake.is_held(tmp_path, "c1", "r2")
+    assert wake.is_current(tmp_path, "c1", "r2", "w2")
