@@ -1403,6 +1403,35 @@ async def test_wait_for_result_holds_the_watcher_of_its_own_run_only_while_it_wa
     assert wake.is_current(watchers, "c1", "r2", "w1")
 
 
+async def test_wait_for_result_keeps_its_hold_alive_for_as_long_as_it_waits(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import asyncio
+
+    from lemma_mcp import wake
+
+    watchers = tmp_path / "watchers"
+    server = build_server(replace(app, watchers_dir=watchers))
+    wake.track_started(watchers, "c1", "r2")
+    assert wake.claim(watchers, "c1", "r2", "w1")
+    monkeypatch.setattr("lemma_mcp.server.WAIT_HOLD_SECONDS", 0.1)
+    monkeypatch.setattr("lemma_mcp.server.WAIT_HOLD_REFRESH_SECONDS", 0.02)
+    held_late: list[bool] = []
+
+    async def slow_wait(*_args):
+        await asyncio.sleep(0.4)
+        held_late.append(wake.is_held(watchers, "c1", "r2"))
+        return RunResult("running", None)
+
+    monkeypatch.setattr("lemma_mcp.server.runs.wait", slow_wait)
+
+    await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2"})
+
+    assert held_late == [True]
+    await asyncio.sleep(0.05)
+    assert not wake.is_held(watchers, "c1", "r2")
+
+
 SETTING_ENV_VARS = (
     "LEMMA_OPEN_BROWSER",
     "LEMMA_DEFAULT_MODEL",

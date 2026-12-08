@@ -1,5 +1,7 @@
 """The Lemma MCP tools: hand work to Lemma, wait for it, and bring the results back."""
 
+import asyncio
+import contextlib
 import functools
 import inspect
 import json
@@ -42,7 +44,8 @@ from .config import (
 from .errors import LemmaError, NotFoundError
 
 MAX_WAIT_SECONDS = 600
-WAIT_HOLD_MARGIN_SECONDS = 60
+WAIT_HOLD_SECONDS = 60
+WAIT_HOLD_REFRESH_SECONDS = 15
 WAKE_AFTER_MINUTES = 60
 MAX_WAKE_MINUTES = 23 * 60
 DEFAULT_MAX_OUTPUT_CHARS = 40_000
@@ -1233,13 +1236,21 @@ def build_server(app: App) -> MCPServer:
             # for that, sees a run already reported and never announces it a second time.
             if app.watchers_dir is None:
                 return await runs.wait(app.client, conversation_id, full, timeout)
-            _best_effort(
-                wake_hook.hold,
-                app.watchers_dir,
-                conversation_id,
-                full,
-                timeout + WAIT_HOLD_MARGIN_SECONDS,
-            )
+
+            # The hold is short and renewed for as long as this call is really waiting, so it
+            # cannot run out under a slow request, and one left by a server that died ends soon.
+            def hold() -> None:
+                _best_effort(
+                    wake_hook.hold, app.watchers_dir, conversation_id, full, WAIT_HOLD_SECONDS
+                )
+
+            async def keep_held() -> None:
+                while True:
+                    await asyncio.sleep(WAIT_HOLD_REFRESH_SECONDS)
+                    hold()
+
+            hold()
+            renewing = asyncio.create_task(keep_held())
             try:
                 ended = await runs.wait(app.client, conversation_id, full, timeout)
                 settle = (
@@ -1250,6 +1261,9 @@ def build_server(app: App) -> MCPServer:
                 _best_effort(settle, app.watchers_dir, conversation_id, full)
                 return ended
             finally:
+                renewing.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await renewing
                 _best_effort(wake_hook.release, app.watchers_dir, conversation_id, full)
 
         full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_claude)

@@ -324,6 +324,63 @@ async def test_a_held_watcher_whose_window_ended_speaks_once_a_failed_wait_lets_
     )
 
 
+async def test_a_held_watcher_reads_the_run_again_before_it_calls_it_still_running(
+    monkeypatch, tmp_path, fast_hold
+):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        _later(wake.release, tmp_path, "c1", "r1")
+        return RunResult("running", None)
+
+    async def finished_meanwhile(*_args):
+        return RunResult("answered", "42")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    monkeypatch.setattr(wake, "result", finished_meanwhile)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) == wake.finished_line(
+        "c1", "r1", "answered"
+    )
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) is None
+
+
+async def test_a_held_watcher_that_failed_announces_a_run_that_finished_meanwhile(
+    monkeypatch, tmp_path, fast_hold
+):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        _later(wake.release, tmp_path, "c1", "r1")
+        raise LemmaError("Lemma refused this.")
+
+    async def finished_meanwhile(*_args):
+        return RunResult("answered", "42")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    monkeypatch.setattr(wake, "result", finished_meanwhile)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) == wake.finished_line(
+        "c1", "r1", "answered"
+    )
+
+
+async def test_a_watcher_that_was_never_held_does_not_read_the_run_again(monkeypatch, tmp_path):
+    async def fake_wait(*_args):
+        return RunResult("running", None)
+
+    async def unexpected(*_args):
+        raise AssertionError("read the run again")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    monkeypatch.setattr(wake, "result", unexpected)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) == wake.still_running_line(
+        "c1", "r1", 0.01
+    )
+
+
 async def test_a_held_watcher_that_fails_waits_for_the_wait_before_it_speaks(
     monkeypatch, tmp_path, fast_hold
 ):

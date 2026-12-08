@@ -13,7 +13,15 @@ from filelock import FileLock
 
 from .auth import Session
 from .client import LemmaClient
-from .client.runs import CHUNK_SECONDS, RETRY_SECONDS, RUNNING, wait, wait_window
+from .client.runs import (
+    CHUNK_SECONDS,
+    RETRY_SECONDS,
+    RUNNING,
+    RunResult,
+    result,
+    wait,
+    wait_window,
+)
 from .config import TARGET, data_dir, write_json_atomic
 from .errors import LemmaError
 
@@ -215,13 +223,19 @@ async def follow(
         else None
     )
 
-    async def released() -> None:
+    async def released() -> bool:
+        """Wait for a foreground wait to let go; whether there was one to wait for."""
+        waited = False
         while watchers is not None and is_held(watchers, conversation_id, run_id):
+            waited = True
             await asyncio.sleep(HOLD_POLL_SECONDS)
+        return waited
 
     def dismissed() -> bool:
         return should_stop is not None and should_stop()
 
+    ended: RunResult | None = None
+    failure = ""
     try:
         ended = await wait_window(
             client,
@@ -234,18 +248,25 @@ async def follow(
             should_stop=should_stop,
         )
     except LemmaError as e:
-        await released()
-        return None if dismissed() else stopped_line(conversation_id, run_id, str(e))
+        failure = str(e)
     except Exception:
-        await released()
-        return (
-            None
-            if dismissed()
-            else stopped_line(conversation_id, run_id, "Lemma's reply could not be read.")
-        )
-    await released()
+        failure = "Lemma's reply could not be read."
+    waited = await released()
     if dismissed():
         return None
+    if waited and (ended is None or ended.outcome == RUNNING):
+        # A hold can last minutes, so what was read before it may be stale: the run can have
+        # finished meanwhile. Read it again before saying it is still running or was lost.
+        try:
+            now = await result(client, conversation_id, run_id)
+        except Exception:
+            now = None
+        if dismissed():
+            return None
+        if now is not None and now.outcome != RUNNING:
+            ended = now
+    if ended is None:
+        return stopped_line(conversation_id, run_id, failure)
     if ended.outcome != RUNNING:
         if watchers is not None:
             mark_done(watchers, conversation_id, run_id)
