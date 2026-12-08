@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -230,9 +231,22 @@ def test_marking_an_older_run_done_does_not_clobber_a_newer_run(tmp_path):
     assert wake.is_current(tmp_path, "c1", "r2", "w2")
 
 
-async def test_a_held_watcher_stays_quiet_when_the_run_finishes(monkeypatch, tmp_path):
+def _later(fn, *args) -> None:
+    """What a foreground wait_for_result does a moment after the watcher has its own result."""
+    asyncio.get_running_loop().call_later(0.05, fn, *args)
+
+
+@pytest.fixture
+def fast_hold(monkeypatch):
+    monkeypatch.setattr(wake, "HOLD_POLL_SECONDS", 0.01)
+
+
+async def test_a_held_watcher_stays_quiet_when_the_wait_reports_the_finished_run(
+    monkeypatch, tmp_path, fast_hold
+):
     async def fake_wait(*_args):
         wake.hold(tmp_path, "c1", "r1", 600)
+        _later(wake.mark_done, tmp_path, "c1", "r1")
         return RunResult("answered", "42")
 
     monkeypatch.setattr(wake, "wait", fake_wait)
@@ -242,32 +256,12 @@ async def test_a_held_watcher_stays_quiet_when_the_run_finishes(monkeypatch, tmp
     assert not wake.claim(tmp_path, "c1", "r1", "later")
 
 
-async def test_a_held_watcher_stays_quiet_when_its_window_ends(monkeypatch, tmp_path):
+async def test_a_held_watcher_announces_a_finished_run_the_wait_failed_to_report(
+    monkeypatch, tmp_path, fast_hold
+):
     async def fake_wait(*_args):
         wake.hold(tmp_path, "c1", "r1", 600)
-        return RunResult("running", None)
-
-    monkeypatch.setattr(wake, "wait", fake_wait)
-    wake.track_started(tmp_path, "c1", "r1")
-
-    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) is None
-
-
-async def test_a_held_watcher_stays_quiet_when_it_fails(monkeypatch, tmp_path):
-    async def fake_wait(*_args):
-        wake.hold(tmp_path, "c1", "r1", 600)
-        raise LemmaError("Lemma refused this.")
-
-    monkeypatch.setattr(wake, "wait", fake_wait)
-    wake.track_started(tmp_path, "c1", "r1")
-
-    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) is None
-
-
-async def test_a_released_watcher_speaks_again(monkeypatch, tmp_path):
-    async def fake_wait(*_args):
-        wake.hold(tmp_path, "c1", "r1", 600)
-        wake.release(tmp_path, "c1", "r1")
+        _later(wake.release, tmp_path, "c1", "r1")
         return RunResult("answered", "42")
 
     monkeypatch.setattr(wake, "wait", fake_wait)
@@ -276,11 +270,77 @@ async def test_a_released_watcher_speaks_again(monkeypatch, tmp_path):
     assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) == wake.finished_line(
         "c1", "r1", "answered"
     )
+    assert not wake.claim(tmp_path, "c1", "r1", "later")
 
 
-async def test_a_hold_that_was_never_released_expires(monkeypatch, tmp_path):
+async def test_a_held_watcher_does_not_mark_the_run_done_before_the_wait_lets_go(
+    monkeypatch, tmp_path, fast_hold
+):
+    seen: list[bool] = []
+
+    def check_then_release():
+        seen.append(wake.claim(tmp_path, "c1", "r1", "probe"))
+        wake.release(tmp_path, "c1", "r1")
+
     async def fake_wait(*_args):
-        wake.hold(tmp_path, "c1", "r1", -1)
+        wake.hold(tmp_path, "c1", "r1", 600)
+        _later(check_then_release)
+        return RunResult("answered", "42")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path)
+    assert seen == [True]
+
+
+async def test_a_held_watcher_stays_quiet_when_the_wait_hands_over_a_running_run(
+    monkeypatch, tmp_path, fast_hold
+):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        _later(wake.track_started, tmp_path, "c1", "r1")
+        return RunResult("running", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) is None
+
+
+async def test_a_held_watcher_whose_window_ended_speaks_once_a_failed_wait_lets_go(
+    monkeypatch, tmp_path, fast_hold
+):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        _later(wake.release, tmp_path, "c1", "r1")
+        return RunResult("running", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) == wake.still_running_line(
+        "c1", "r1", 0.01
+    )
+
+
+async def test_a_held_watcher_that_fails_waits_for_the_wait_before_it_speaks(
+    monkeypatch, tmp_path, fast_hold
+):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        _later(wake.mark_done, tmp_path, "c1", "r1")
+        raise LemmaError("Lemma refused this.")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 3600, watchers=tmp_path) is None
+
+
+async def test_a_hold_that_was_never_released_expires(monkeypatch, tmp_path, fast_hold):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 0.05)
         return RunResult("answered", "42")
 
     monkeypatch.setattr(wake, "wait", fake_wait)

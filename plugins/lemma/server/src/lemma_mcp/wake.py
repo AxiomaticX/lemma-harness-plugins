@@ -22,6 +22,7 @@ MAX_MINUTES = 23 * 60
 WAKE_CLAUDE = 2
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 LOCK_TIMEOUT_SECONDS = 5
+HOLD_POLL_SECONDS = 1.0
 
 
 def watchers_dir(base: Path | None = None) -> Path:
@@ -197,8 +198,10 @@ async def follow(
     *,
     watchers: Path | None = None,
 ) -> str | None:
-    """The line to wake Claude with, or None when this watcher was superseded or dismissed, or
-    when a foreground wait_for_result is covering the run and will report it itself."""
+    """The line to wake Claude with, or None when this watcher was superseded or dismissed.
+    While a foreground wait_for_result covers the run, the watcher says nothing and waits for it
+    to let go: that wait dismisses the watcher when it reports the run, so the watcher speaks
+    only when the wait failed and left the run unreported."""
     token = uuid.uuid4().hex if watchers is not None else None
     if (
         watchers is not None
@@ -212,10 +215,12 @@ async def follow(
         else None
     )
 
-    def quiet() -> bool:
-        if should_stop is not None and should_stop():
-            return True
-        return watchers is not None and is_held(watchers, conversation_id, run_id)
+    async def released() -> None:
+        while watchers is not None and is_held(watchers, conversation_id, run_id):
+            await asyncio.sleep(HOLD_POLL_SECONDS)
+
+    def dismissed() -> bool:
+        return should_stop is not None and should_stop()
 
     try:
         ended = await wait_window(
@@ -229,21 +234,23 @@ async def follow(
             should_stop=should_stop,
         )
     except LemmaError as e:
-        return None if quiet() else stopped_line(conversation_id, run_id, str(e))
+        await released()
+        return None if dismissed() else stopped_line(conversation_id, run_id, str(e))
     except Exception:
+        await released()
         return (
             None
-            if quiet()
+            if dismissed()
             else stopped_line(conversation_id, run_id, "Lemma's reply could not be read.")
         )
-    if should_stop is not None and should_stop():
+    await released()
+    if dismissed():
         return None
-    held = watchers is not None and is_held(watchers, conversation_id, run_id)
     if ended.outcome != RUNNING:
         if watchers is not None:
             mark_done(watchers, conversation_id, run_id)
-        return None if held else finished_line(conversation_id, run_id, ended.outcome)
-    return None if held else still_running_line(conversation_id, run_id, window)
+        return finished_line(conversation_id, run_id, ended.outcome)
+    return still_running_line(conversation_id, run_id, window)
 
 
 def main() -> None:

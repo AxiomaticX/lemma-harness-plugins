@@ -1229,6 +1229,8 @@ def build_server(app: App) -> MCPServer:
         async def _wait_claude(full: str) -> runs.RunResult:
             # This call reports the run itself, so its background watcher stays quiet meanwhile.
             # The watcher keeps its ownership: a failed wait, or one on another run, costs nothing.
+            # What the wait found is recorded before the hold ends, so the watcher, which waits
+            # for that, sees a run already reported and never announces it a second time.
             if app.watchers_dir is None:
                 return await runs.wait(app.client, conversation_id, full, timeout)
             _best_effort(
@@ -1239,16 +1241,18 @@ def build_server(app: App) -> MCPServer:
                 timeout + WAIT_HOLD_MARGIN_SECONDS,
             )
             try:
-                return await runs.wait(app.client, conversation_id, full, timeout)
+                ended = await runs.wait(app.client, conversation_id, full, timeout)
+                settle = (
+                    wake_hook.track_started
+                    if ended.outcome == runs.RUNNING
+                    else wake_hook.mark_done
+                )
+                _best_effort(settle, app.watchers_dir, conversation_id, full)
+                return ended
             finally:
                 _best_effort(wake_hook.release, app.watchers_dir, conversation_id, full)
 
         full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_claude)
-        if app.watchers_dir is not None:
-            settle = (
-                wake_hook.track_started if ended.outcome == runs.RUNNING else wake_hook.mark_done
-            )
-            _best_effort(settle, app.watchers_dir, conversation_id, full_id)
         result = outcome(conversation_id, ended)
         if full_id != run_id and ended.outcome == runs.RUNNING:
             result["run_id"] = full_id

@@ -1338,6 +1338,35 @@ async def test_claude_code_dismisses_watchers_on_finished_get_result_and_wait(
     assert wake.claim(watchers, "c1", "r2-still", "w6")
 
 
+async def test_wait_for_result_records_the_outcome_before_it_lets_the_watcher_go(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from lemma_mcp import wake
+
+    watchers = tmp_path / "watchers"
+    server = build_server(replace(app, watchers_dir=watchers))
+    at_release: list[bool] = []
+    release = wake.release
+
+    def spy(root: Path, conversation_id: str, run_id: str) -> None:
+        at_release.append(wake.is_current(root, conversation_id, run_id, "w1"))
+        release(root, conversation_id, run_id)
+
+    async def fake_wait(_client, _conversation_id: str, run_id: str, _timeout: float):
+        return RunResult("answered", "ok") if run_id == "r1" else RunResult("running", None)
+
+    monkeypatch.setattr("lemma_mcp.server.wake_hook.release", spy)
+    monkeypatch.setattr("lemma_mcp.server.runs.wait", fake_wait)
+
+    # Finished or still running, the watcher is already dismissed when the hold ends.
+    for run_id in ("r1", "r2"):
+        wake.track_started(watchers, "c1", run_id)
+        assert wake.claim(watchers, "c1", run_id, "w1")
+        await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": run_id})
+    assert at_release == [False, False]
+    assert not wake.claim(watchers, "c1", "r1", "w2")
+
+
 async def test_wait_for_result_holds_the_watcher_of_its_own_run_only_while_it_waits(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
