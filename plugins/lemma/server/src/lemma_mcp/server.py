@@ -531,7 +531,10 @@ class App:
         return (self.fallback_dir, *scratch)
 
     def remember_allowed_dir(self, folder: Path) -> None:
-        """Remember a user-approved outside folder for this and future sessions."""
+        """Remember a user-approved outside folder for this and future sessions. A folder too
+        broad to remember is left out, so the user is asked again next time."""
+        if _too_broad_to_remember(folder):
+            return
         resolved = folder.expanduser().resolve()
         if resolved not in [p.expanduser().resolve() for p in self.allowed_dirs]:
             self.allowed_dirs = (*self.allowed_dirs, resolved)
@@ -631,14 +634,22 @@ class App:
             return f"The whole output, {len(text)} characters, is saved to {path}."
 
 
+def _too_broad_to_remember(folder: Path) -> bool:
+    """Whether remembering ``folder`` would allow the home folder or more: the filesystem root,
+    the home folder itself, or a folder above it."""
+    resolved = folder.expanduser().resolve()
+    return resolved == Path(resolved.anchor) or Path.home().resolve().is_relative_to(resolved)
+
+
 def _saved_allowed_dirs(settings: dict[str, Any]) -> list[Path]:
     """The folders the user chose to remember. Only a list of absolute paths counts: a value of
-    any other shape allows nothing, as iterating a string would allow ``/``."""
+    any other shape allows nothing, as iterating a string would allow ``/``. A folder too broad
+    to remember is dropped, so one saved by an earlier version stops allowing the home folder."""
     stored = settings.get("allowed_dirs")
     if not isinstance(stored, list):
         return []
     folders = [Path(p).expanduser() for p in stored if isinstance(p, str) and p]
-    return [folder for folder in folders if folder.is_absolute()]
+    return [f for f in folders if f.is_absolute() and not _too_broad_to_remember(f)]
 
 
 def _best_effort(note: Callable[..., None], *args: Any) -> None:
@@ -697,8 +708,30 @@ def _folders(workspace: ListRootsResult) -> tuple[Path, ...]:
     return tuple(Path(url2pathname(uri.path)) for uri in uris if uri.scheme == "file")
 
 
-def _ask_user(ctx: Context, outside: list[str], doing: str) -> AllowPath | Elicit[AllowPath]:
-    """Have the user, not the agent, allow paths outside the allowed folders."""
+def _remember_note(folders: list[Path]) -> str:
+    """What choosing to remember would allow, in the user's terms: the exact folders, and the
+    ones too broad to remember."""
+    unique = list(dict.fromkeys(folder.expanduser().resolve() for folder in folders))
+    kept = [str(f) for f in unique if not _too_broad_to_remember(f)]
+    refused = [str(f) for f in unique if _too_broad_to_remember(f)]
+    notes = []
+    if kept:
+        notes.append(
+            f"Remembering allows everything under {', '.join(kept)} in future calls, "
+            "without asking."
+        )
+    if refused:
+        notes.append(
+            f"{', '.join(refused)} is too broad to remember, so you will be asked each time."
+        )
+    return " ".join(notes)
+
+
+def _ask_user(
+    ctx: Context, outside: list[str], doing: str, folders: list[Path]
+) -> AllowPath | Elicit[AllowPath]:
+    """Have the user, not the agent, allow paths outside the allowed folders. ``folders`` are
+    the ones a choice to remember would allow, shown so the user sees what they agree to."""
     if not outside:
         return AllowPath(allow=True)
     listed = ", ".join(outside)
@@ -708,7 +741,9 @@ def _ask_user(ctx: Context, outside: list[str], doing: str) -> AllowPath | Elici
             "or to add its folder to LEMMA_ALLOWED_DIRS."
         )
     return Elicit(
-        f"The agent wants to {doing}, outside the project: {listed}. Allow it?", AllowPath
+        f"The agent wants to {doing}, outside the project: {listed}. Allow it? "
+        f"{_remember_note(folders)}",
+        AllowPath,
     )
 
 
@@ -777,8 +812,10 @@ def build_server(app: App) -> MCPServer:
             raise ToolError("output_file must be a file path.")
         if named.name.startswith("."):
             raise ToolError(f"{output_file} is hidden; hidden files and folders are not written.")
-        inside = app.locate(str(named.parent), _folders(workspace), action="written")[1]
-        return _ask_user(ctx, [] if inside else [output_file], "save tool output to a file")
+        parent, inside = app.locate(str(named.parent), _folders(workspace), action="written")
+        return _ask_user(
+            ctx, [] if inside else [output_file], "save tool output to a file", [parent]
+        )
 
     OutputConsent = Annotated[ElicitationResult[AllowPath], Resolve(output_consent)]
 
@@ -918,14 +955,18 @@ def build_server(app: App) -> MCPServer:
         ctx: Context, workspace: FilesWorkspace, files: list[str] | None = None
     ) -> AllowPath | Elicit[AllowPath]:
         folders = _folders(workspace)
-        outside = [f for f in files or [] if not app.locate(f, folders)[1]]
-        return _ask_user(ctx, outside, "send these files to Lemma")
+        located = [(f, *app.locate(f, folders)) for f in files or []]
+        outside = [f for f, _, inside in located if not inside]
+        parents = [path.parent for _, path, inside in located if not inside]
+        return _ask_user(ctx, outside, "send these files to Lemma", parents)
 
     def dest_consent(
         ctx: Context, workspace: Workspace, dest_dir: str
     ) -> AllowPath | Elicit[AllowPath]:
-        inside = app.locate(dest_dir, _folders(workspace), action="written")[1]
-        return _ask_user(ctx, [] if inside else [dest_dir], "save a file from Lemma into a folder")
+        dest, inside = app.locate(dest_dir, _folders(workspace), action="written")
+        return _ask_user(
+            ctx, [] if inside else [dest_dir], "save a file from Lemma into a folder", [dest]
+        )
 
     FilesConsent = Annotated[ElicitationResult[AllowPath], Resolve(files_consent)]
     DestConsent = Annotated[ElicitationResult[AllowPath], Resolve(dest_consent)]
@@ -950,7 +991,8 @@ def build_server(app: App) -> MCPServer:
         if not _is_allowed(consent):
             return Allow(allow=True)
         existing = await _existing_plan(conversation_id)
-        if existing is None:
+        # A completed plan is carried on by sending messages, so asking would ask every time.
+        if existing is None or existing.get("status") == "completed":
             return Allow(allow=True)
         label = _plan_label(existing)
         what = "Sending a message with files" if files else "Sending a message"

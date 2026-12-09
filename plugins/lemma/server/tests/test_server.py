@@ -1852,3 +1852,133 @@ async def test_hidden_parent_folder_for_output_file_says_not_written(app: App, a
             "read_conversation", {"conversation_id": "c1", "output_file": ".tmp/plan.json"}
         )
     assert not api.calls
+
+
+async def _download_remembering(app: App, api, dest: Path, times: int = 1) -> tuple[list, list]:
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(
+            200,
+            json={"files": [{"id": "f1", "name": "fit.png", "download_url": "https://s/fit.png"}]},
+        )
+    )
+    api.get("https://s/fit.png").mock(return_value=httpx.Response(200, content=b"png"))
+    asked: list[str] = []
+
+    async def elicit(_context, params):
+        asked.append(params.message)
+        return ElicitResult(action="accept", content={"allow": True, "remember": True})
+
+    async with Client(build_server(app), elicitation_callback=elicit) as client:
+        results = [
+            await client.call_tool(
+                "download_file", {"conversation_id": "c1", "name": "fit.png", "dest_dir": str(dest)}
+            )
+            for _ in range(times)
+        ]
+    return results, asked
+
+
+async def test_the_prompt_names_the_folder_that_remembering_would_allow(
+    app: App, api, tmp_path: Path
+):
+    outside = _beside(tmp_path, "outside")
+    (outside / "data.csv").write_text("a,b\n")
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
+    api.post("https://api.test/files/").mock(
+        return_value=httpx.Response(
+            200, json={"file_id": "f1", "presigned_upload_url": "https://s/up/f1"}
+        )
+    )
+    api.put("https://s/up/f1").mock(return_value=httpx.Response(200))
+    api.post("https://api.test/files/f1/confirmation").mock(return_value=httpx.Response(200))
+    api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+    elicit, asked = _answering("accept")
+
+    await _send(app, str(outside / "data.csv"), elicitation_callback=elicit)
+
+    assert len(asked) == 1
+    assert f"Remembering allows everything under {outside.resolve()} in future calls" in asked[0]
+    assert "too broad" not in asked[0]
+
+
+@pytest.mark.parametrize("which", ["home", "above-home"])
+async def test_the_home_folder_and_the_folders_above_it_are_never_remembered(
+    app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str
+):
+    above = _beside(tmp_path, "users")
+    home = above / "me"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    dest = home if which == "home" else above
+    settings_dir = tmp_path / "settings"
+    configured = replace(app, settings_dir=settings_dir)
+
+    results, asked = await _download_remembering(configured, api, dest, times=2)
+
+    assert not any(r.is_error for r in results), results
+    assert len(asked) == 2
+    assert f"{dest.resolve()} is too broad to remember" in asked[0]
+    assert "Remembering allows" not in asked[0]
+    assert configured.allowed_dirs == app.allowed_dirs
+    assert not (settings_dir / "config.json").exists()
+
+
+def test_the_filesystem_root_is_never_remembered(app: App, tmp_path: Path):
+    configured = replace(app, settings_dir=tmp_path / "settings")
+
+    configured.remember_allowed_dir(Path("/"))
+
+    assert configured.allowed_dirs == app.allowed_dirs
+    assert not (tmp_path / "settings" / "config.json").exists()
+
+
+def test_from_env_drops_remembered_folders_that_are_too_broad(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    home = tmp_path / "users" / "me"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path / "settings"))
+    monkeypatch.delenv("LEMMA_ALLOWED_DIRS", raising=False)
+    (tmp_path / "settings").mkdir()
+    stored = ["/", str(home), str(home.parent), "~", str(home / "data")]
+    (tmp_path / "settings" / "config.json").write_text(json.dumps({"allowed_dirs": stored}))
+
+    assert App.from_env().allowed_dirs == (home / "data",)
+
+
+@pytest.mark.parametrize("with_elicitation", [True, False])
+@pytest.mark.parametrize("with_file", [True, False])
+async def test_sending_a_message_to_a_session_whose_plan_is_completed_asks_nothing(
+    app: App, api, tmp_path: Path, with_elicitation: bool, with_file: bool
+):
+    (tmp_path / "data.csv").write_text("a,b\n")
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"status": "completed", "revision": 6, "tasks": []})
+    )
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(200, json={"files": []})
+    )
+    api.post("https://api.test/files/").mock(
+        return_value=httpx.Response(
+            200, json={"file_id": "f1", "presigned_upload_url": "https://s/up/f1"}
+        )
+    )
+    api.put("https://s/up/f1").mock(return_value=httpx.Response(200))
+    api.post("https://api.test/files/f1/confirmation").mock(return_value=httpx.Response(200))
+    sent = api.post("https://api.test/conversations/c1/messages").mock(
+        return_value=httpx.Response(202, json={"active": True, "run_id": "r2", "started_at": None})
+    )
+    elicit, asked = _answering("accept")
+    callbacks = {"elicitation_callback": elicit} if with_elicitation else {}
+    arguments = {"conversation_id": "c1", "content": "one more thing"}
+    if with_file:
+        arguments["files"] = ["data.csv"]
+
+    async with Client(build_server(app), **callbacks) as client:
+        result = await client.call_tool("send_message", arguments)
+
+    assert not result.is_error, result
+    assert sent.called and not asked

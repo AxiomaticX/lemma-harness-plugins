@@ -179,6 +179,9 @@ a run, changes a plan, or downloads a file, list those tools instead:
 Files are sent from, and saved to, the open workspace (the folders Claude Code reports over MCP),
 the project (`CLAUDE_PROJECT_DIR`), and any folders listed in `LEMMA_ALLOWED_DIRS` (separated by
 `:`). For any other path, Claude Code asks you to allow it first; Claude cannot answer for you.
+If you choose to remember your answer, the folder named in the prompt and everything under it
+is allowed in later calls without asking. The filesystem root, your home folder and the folders
+above it are never remembered, so paths directly in them are asked about each time.
 Hidden files and folders, such as `.env`, `.ssh` or `.aws`, are always refused. Claude cannot
 change `LEMMA_ALLOWED_DIRS`; set it in the environment that starts Claude Code.
 
