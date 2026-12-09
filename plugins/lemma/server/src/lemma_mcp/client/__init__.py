@@ -1,5 +1,6 @@
 """The Lemma API, as the signed-in user."""
 
+import asyncio
 import os
 import re
 from contextlib import asynccontextmanager
@@ -19,7 +20,15 @@ from ..errors import (
 )
 
 TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+GET_RETRY_DELAY_SECONDS = 0.25
 SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _retryable_response(response: httpx.Response) -> bool:
+    if response.is_server_error:
+        return True
+    detail = (_server_detail(response) or "").lower()
+    return response.status_code in (400, 403, 409, 422) and "requeststate" in detail
 
 
 class LemmaClient:
@@ -34,11 +43,27 @@ class LemmaClient:
 
     async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         check_path(path)
-        response = await self._send(method, path, await self.session.access_token(), **kwargs)
-        if response.status_code == 401:
-            response = await self._send(method, path, await self.session.refresh(), **kwargs)
-        raise_for_status(response)
-        return response
+        attempts = 2 if method.upper() == "GET" else 1
+        for attempt in range(attempts):
+            try:
+                response = await self._send(
+                    method, path, await self.session.access_token(), **kwargs
+                )
+                if response.status_code == 401:
+                    response = await self._send(
+                        method, path, await self.session.refresh(), **kwargs
+                    )
+            except httpx.TransportError:
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(GET_RETRY_DELAY_SECONDS)
+                    continue
+                raise
+            if attempt + 1 < attempts and _retryable_response(response):
+                await asyncio.sleep(GET_RETRY_DELAY_SECONDS)
+                continue
+            raise_for_status(response)
+            return response
+        raise AssertionError("unreachable")
 
     @asynccontextmanager
     async def stream(self, method: str, path: str, **kwargs: Any):

@@ -173,3 +173,44 @@ async def test_wait_window_with_zero_window_checks_once(client: LemmaClient):
 
     assert ended.outcome == "running"
     assert calls == [0.0]
+
+
+async def test_wait_window_checks_once_more_when_errors_run_out_the_window(client: LemmaClient):
+    calls: list[float] = []
+    outcomes = iter([ServerError("HTTP 503"), runs.RunResult("answered", "done")])
+
+    async def fake_wait(_client, _conversation_id, _run_id, timeout):
+        calls.append(timeout)
+        item = next(outcomes)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    ended = await runs.wait_window(
+        client, "c1", "r1", 0.01, chunk_seconds=10.0, retry_seconds=0.05, wait_fn=fake_wait
+    )
+
+    assert ended == runs.RunResult("answered", "done")
+    assert calls[-1] == 0.0
+
+
+async def test_wait_window_stops_when_told_to(client: LemmaClient):
+    calls = 0
+
+    async def fake_wait(_client, _conversation_id, _run_id, _timeout):
+        nonlocal calls
+        calls += 1
+        return runs.RunResult("running", None)
+
+    ended = await runs.wait_window(
+        client,
+        "c1",
+        "r1",
+        30.0,
+        chunk_seconds=10.0,
+        wait_fn=fake_wait,
+        should_stop=lambda: calls >= 1,
+    )
+
+    assert ended.outcome == "running"
+    assert calls == 1

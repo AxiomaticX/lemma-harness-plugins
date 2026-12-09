@@ -38,12 +38,14 @@ colleague: the goal, what you already know, and what a good result looks like. C
   runs, and what each machine costs. The machine is fixed once a session starts. Choose
   any of these only when the user asks.
 - Pass local files in `files`, as paths. Relative paths resolve against the project directory.
-  They are uploaded first and land in the session's workspace.
+  They are uploaded first and land in the session's workspace by filename — rename files before
+  uploading if another file in the session already has the same name.
   Files outside the workspace, the project and `LEMMA_ALLOWED_DIRS` are sent only once the user
   allows it in a prompt; hidden ones such as `.env` or `.ssh` never are. If a file is refused,
   tell the user why; do not retry it or copy it somewhere else to get around it.
 
-Both return `conversation_id`, `run_id` and `url`. Keep all three.
+Both return `conversation_id`, `run_id` and `url`. Keep all three as full UUIDs (do not shorten
+them).
 
 ## Pick up an earlier session
 
@@ -113,6 +115,14 @@ The user can change the plan at any point, and each change is theirs to decide:
 - `list_plan_revisions` and `restore_plan_revision` go back to an earlier version of the plan.
 - `delete_plan` removes the plan; the files its tasks produced stay.
 
+Do not call `send_message` on a session that has a plan — sending a plain message (such as
+"retry") or attaching files can wipe the plan and its revision history, and rebuilding a plan
+loses its answers and task reviews. Use `edit_plan` to change tasks, `reopen_task` followed by
+`run_plan` to retry a failed or timed-out task, `answer_plan` to answer or approve, and
+`review_task` to decide a review. If the user still asks to send a chat message or upload files
+to a session with a plan, back up the plan with `get_plan` (`output_file`) first and confirm with
+them.
+
 ## Wait for the run
 
 Runs take minutes, and long ones take hours. Do not poll in a loop.
@@ -149,7 +159,8 @@ wait for the current run first, or start a new session.
 `read_conversation`, `find_conversations`, `list_conversations`, `get_plan`, `get_result` and
 `wait_for_result` hold their output to a cap the user sets. A longer result comes back cut, with a
 note at the end. To get the rest, call the same tool again with the same arguments and
-`output_file` set to a local path, then read that file.
+`output_file` set to a non-hidden local path (hidden files and folders such as `.tmp/` are
+refused), then read that file.
 
 ## Bring results back
 
@@ -171,4 +182,6 @@ When the user asks to see a session, call `open_in_browser` with its id. If it r
 
 The first call that needs Lemma opens the browser to sign in, and the sign-in is remembered
 across sessions. If no browser can be opened, the tool returns a link: show it to the user, and
-call the tool again once they have signed in. `logout` signs out.
+call the tool again once they have signed in. Over SSH, if their local browser redirects to an
+unreachable `127.0.0.1` callback URL, ask them to paste that URL and pass it to
+`login(callback_url=...)`. `logout` signs out.

@@ -79,3 +79,37 @@ async def test_a_path_that_could_escape_its_endpoint_is_never_sent(client: Lemma
     with pytest.raises(LemmaError, match="Refusing"):
         await client.request("GET", path)
     assert not api.calls
+
+
+@pytest.mark.parametrize(
+    "first_failure",
+    [
+        httpx.Response(400, json={"detail": "Invalid or expired requestState"}),
+        httpx.Response(503, json={"detail": "Temporary outage"}),
+        httpx.ReadError("connection reset"),
+    ],
+    ids=["requestState", "503", "transport"],
+)
+async def test_idempotent_get_retries_once_on_transient_or_request_state_errors(
+    client: LemmaClient, api, monkeypatch, first_failure
+):
+    monkeypatch.setattr("lemma_mcp.client.GET_RETRY_DELAY_SECONDS", 0)
+    route = api.get("https://api.test/ping").mock(
+        side_effect=[first_failure, httpx.Response(200, json={"ok": True})]
+    )
+
+    response = await client.request("GET", "/ping")
+
+    assert response.json() == {"ok": True}
+    assert route.call_count == 2
+
+
+async def test_mutating_post_is_never_retried(client: LemmaClient, api, monkeypatch):
+    monkeypatch.setattr("lemma_mcp.client.GET_RETRY_DELAY_SECONDS", 0)
+    route = api.post("https://api.test/ping").mock(
+        side_effect=[httpx.Response(503), httpx.Response(200)]
+    )
+
+    with pytest.raises(ServerError):
+        await client.request("POST", "/ping")
+    assert route.call_count == 1

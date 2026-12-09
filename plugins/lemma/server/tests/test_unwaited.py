@@ -41,6 +41,17 @@ def test_the_stop_hook_names_every_run_without_a_wait(tmp_path: Path):
     assert "r3" not in decided["reason"]
 
 
+def test_recording_a_newer_run_supersedes_the_previous_one_in_the_same_session(tmp_path: Path):
+    unwaited.record(tmp_path, "agy-1", "c1", "r1")
+    unwaited.record(tmp_path, "agy-1", "c2", "r2")
+    unwaited.record(tmp_path, "agy-1", "c1", "r3")
+
+    assert unwaited.pending(tmp_path, "agy-1") == [
+        {"conversation_id": "c2", "run_id": "r2"},
+        {"conversation_id": "c1", "run_id": "r3"},
+    ]
+
+
 @pytest.mark.parametrize(
     "event",
     [
@@ -59,6 +70,7 @@ def test_the_stop_hook_lets_the_turn_end(tmp_path: Path, event: dict):
 async def test_a_started_run_stays_unwaited_until_a_wait_ends_it(
     app: App, api, monkeypatch: pytest.MonkeyPatch
 ):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     api.post("https://api.test/conversations/c1/messages").mock(
         return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
     )
@@ -83,7 +95,27 @@ async def test_a_started_run_stays_unwaited_until_a_wait_ends_it(
         assert unwaited.pending(app.unwaited_dir, "agy-1") == []
 
 
+async def test_get_result_clears_a_finished_unwaited_run_but_keeps_a_running_one(app: App, api):
+    unwaited.record(app.unwaited_dir, "agy-1", "c1", "r1")
+    api.get("https://api.test/conversations/c1/runs/r1").mock(
+        side_effect=[
+            httpx.Response(200, json={"outcome": "running", "answer": None}),
+            httpx.Response(200, json={"outcome": "answered", "answer": "done"}),
+        ]
+    )
+
+    async with Client(build_server(app)) as client:
+        await client.call_tool("get_result", {"conversation_id": "c1", "run_id": "r1"}, meta=CALLER)
+        assert unwaited.pending(app.unwaited_dir, "agy-1") == [
+            {"conversation_id": "c1", "run_id": "r1"}
+        ]
+
+        await client.call_tool("get_result", {"conversation_id": "c1", "run_id": "r1"}, meta=CALLER)
+        assert unwaited.pending(app.unwaited_dir, "agy-1") == []
+
+
 async def test_claude_code_records_no_runs(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(return_value=httpx.Response(404))
     api.post("https://api.test/conversations/c1/messages").mock(
         return_value=httpx.Response(202, json={"active": True, "run_id": "r1", "started_at": None})
     )
@@ -91,8 +123,9 @@ async def test_claude_code_records_no_runs(app: App, api):
     message = {"conversation_id": "c1", "content": "go"}
 
     async with Client(build_server(claude)) as client:
-        await client.call_tool("send_message", message, meta=CALLER)
+        result = await client.call_tool("send_message", message, meta=CALLER)
 
+    assert not result.is_error, result
     assert not app.unwaited_dir.exists()
 
 

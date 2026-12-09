@@ -1,5 +1,6 @@
 """Claude Code accepts the marketplace and the plugin, and the plugin's server connects."""
 
+import json
 import os
 import re
 import subprocess
@@ -35,7 +36,18 @@ def project(tmp_path_factory) -> tuple[Path, Path]:
     claude("plugin", "marketplace", "add", str(marketplace), "--scope", "project",
            cwd=project, config_dir=config)  # fmt: skip
     claude("plugin", "install", INSTALLED, "--scope", "project", cwd=project, config_dir=config)
+    trust(project, config)
     return project, config
+
+
+def trust(project: Path, config_dir: Path) -> None:
+    """Accept the folder's trust prompt, as a user does the first time they run claude in it.
+    Claude Code starts no project MCP server, even to check it, in a folder nobody trusted."""
+    settings = config_dir / ".claude.json"
+    stored = json.loads(settings.read_text()) if settings.exists() else {}
+    entry = stored.setdefault("projects", {}).setdefault(str(project.resolve()), {})
+    entry["hasTrustDialogAccepted"] = True
+    settings.write_text(json.dumps(stored))
 
 
 @pytest.mark.parametrize("path", [PLUGIN_ROOT, REPO_ROOT], ids=["plugin", "marketplace"])

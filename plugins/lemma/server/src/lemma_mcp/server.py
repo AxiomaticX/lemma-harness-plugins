@@ -1,13 +1,17 @@
 """The Lemma MCP tools: hand work to Lemma, wait for it, and bring the results back."""
 
+import asyncio
+import contextlib
 import functools
 import inspect
 import json
 import os
+import re
+import sys
 import uuid
 import webbrowser
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from urllib.parse import urlparse
@@ -18,10 +22,11 @@ from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit, ListRoots, Resolve
-from mcp_types import ListRootsResult
+from mcp_types import ListRootsResult, ToolAnnotations
 from pydantic import BaseModel, Field
 
 from . import unwaited
+from . import wake as wake_hook
 from .auth import Session
 from .client import LemmaClient, conversations, options, plan, runs
 from .client import files as remote_files
@@ -34,17 +39,41 @@ from .config import (
     find_choice,
     load_settings,
     save_settings,
+    write_json_atomic,
 )
-from .errors import LemmaError
+from .errors import LemmaError, NotFoundError
 
 MAX_WAIT_SECONDS = 600
+WAIT_HOLD_SECONDS = 60
+WAIT_HOLD_REFRESH_SECONDS = 15
 WAKE_AFTER_MINUTES = 60
 MAX_WAKE_MINUTES = 23 * 60
 DEFAULT_MAX_OUTPUT_CHARS = 40_000
+RECENT_RUNS_FILENAME = "recent_runs.json"
+MAX_RECENT_RUNS = 50
+SHORT_UUID_PREFIX = re.compile(r"^[0-9a-fA-F]{4,31}$")
+READ_ONLY = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+)
+ADDITIVE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
+)
+IDEMPOTENT_WRITE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+)
+DESTRUCTIVE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True
+)
+LOGOUT_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
+)
+CONFIGURE_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
 CUT_OUTPUT = (
     "[Output cut at {cap} of {total} characters. To get the rest, call this tool again with the "
-    "same arguments and output_file set to a local path; the whole output is saved there, never "
-    "over an existing file.]"
+    "same arguments and output_file set to a non-hidden local path inside the project; the whole "
+    "output is saved there, never over an existing file.]"
 )
 
 INSTRUCTIONS = (
@@ -88,8 +117,10 @@ CREATE_CONVERSATION = (
 SEND_MESSAGE = (
     "Send the next message in a Lemma session. mode, model and provider change the "
     "session's own for this and later turns; leave them out to keep them. files are local "
-    "file paths (prefer absolute paths), uploaded into the session first. Returns at once "
-    "with the run id. "
+    "file paths (prefer absolute paths), uploaded into the session first. Do not use this "
+    "to edit, retry or review an active plan — use edit_plan, reopen_task + run_plan, "
+    "answer_plan or review_task instead, as sending a message or files can wipe an existing "
+    "plan. Returns at once with the run id. "
 )
 WAIT_FOR_RESULT = (
     "Wait up to timeout_s seconds (at most 600) for a run to finish, then report it. outcome is "
@@ -305,8 +336,10 @@ class App:
     antigravity: bool = False
     settings_dir: Path | None = None
     unwaited_dir: Path | None = None
+    watchers_dir: Path | None = None
     fallback_dir: Path | None = None
     scratch_dir: Path | None = None
+    known_runs: dict[str, list[str]] = field(default_factory=dict)
 
     @classmethod
     def from_env(cls) -> "App":
@@ -314,7 +347,9 @@ class App:
         project = os.environ.get("CLAUDE_PROJECT_DIR")
         plugin_data = os.environ.get("PLUGIN_DATA")
         settings_dir = data_dir()
-        saved = load_settings(settings_dir) if antigravity else {}
+        all_saved = load_settings(settings_dir)
+        saved = all_saved if antigravity else {}
+        saved_allowed = _saved_allowed_dirs(all_saved)
         typed_model = os.environ.get("LEMMA_DEFAULT_MODEL") or saved.get("default_model") or ""
         typed_machine = (
             os.environ.get("LEMMA_DEFAULT_MACHINE") or saved.get("default_machine") or ""
@@ -348,11 +383,19 @@ class App:
                 os.environ.get("LEMMA_MAX_TOOL_OUTPUT_CHARS") or saved.get("max_tool_output_chars")
             ),
             allowed_dirs=tuple(
-                Path(p) for p in os.environ.get("LEMMA_ALLOWED_DIRS", "").split(os.pathsep) if p
+                [
+                    *(
+                        Path(p)
+                        for p in os.environ.get("LEMMA_ALLOWED_DIRS", "").split(os.pathsep)
+                        if p
+                    ),
+                    *saved_allowed,
+                ]
             ),
             antigravity=antigravity,
             settings_dir=settings_dir,
             unwaited_dir=unwaited.directory() if antigravity else None,
+            watchers_dir=None if antigravity else wake_hook.watchers_dir(settings_dir),
         )
 
     def settings(self) -> dict[str, Any]:
@@ -428,6 +471,53 @@ class App:
         fix = ANTIGRAVITY_FIX_SETTINGS if self.antigravity else FIX_SETTINGS
         return f"The plugin did not recognize the {' or the '.join(ignored)}. {fix}"
 
+    def _load_recent_runs(self) -> dict[str, list[str]]:
+        if self.settings_dir is None:
+            return {}
+        path = self.settings_dir / RECENT_RUNS_FILENAME
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(loaded, dict):
+            return {}
+        return {
+            str(k): [str(item) for item in v if isinstance(item, str)]
+            for k, v in loaded.items()
+            if isinstance(v, list)
+        }
+
+    def remember_run(self, conversation_id: str, run_id: str) -> None:
+        """Keep recent full run ids per session so unique short prefixes resolve."""
+        seen = [r for r in self.known_runs.get(conversation_id, []) if r != run_id]
+        seen.append(run_id)
+        self.known_runs[conversation_id] = seen[-MAX_RECENT_RUNS:]
+        if self.settings_dir is not None:
+            stored = self._load_recent_runs()
+            merged = [r for r in stored.get(conversation_id, []) if r != run_id]
+            merged.append(run_id)
+            stored[conversation_id] = merged[-MAX_RECENT_RUNS:]
+            write_json_atomic(self.settings_dir / RECENT_RUNS_FILENAME, stored)
+
+    def resolve_run_id(self, conversation_id: str, run_id: str) -> str:
+        """Expand a unique short run-id prefix seen in this session, or return ``run_id`` as is."""
+        seen = list(self.known_runs.get(conversation_id, []))
+        for saved in self._load_recent_runs().get(conversation_id, []):
+            if saved not in seen:
+                seen.append(saved)
+        if run_id in seen:
+            return run_id
+        matches = [full for full in seen if full.startswith(run_id)]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            listed = ", ".join(matches)
+            raise ToolError(
+                f"Run id prefix {run_id!r} matches more than one run in this session ({listed}); "
+                "pass the full run_id."
+            )
+        return run_id
+
     def _project(self, workspace: tuple[Path, ...]) -> tuple[Path, ...]:
         """The project folders: CLAUDE_PROJECT_DIR, or, only when the client reports no
         workspace, the fallback and Antigravity's scratch folder, where the app's agent works
@@ -440,7 +530,25 @@ class App:
         scratch = () if self.scratch_dir is None else (self.scratch_dir,)
         return (self.fallback_dir, *scratch)
 
-    def locate(self, raw: str, workspace: tuple[Path, ...] = ()) -> tuple[Path, bool]:
+    def remember_allowed_dir(self, folder: Path) -> None:
+        """Remember a user-approved outside folder for this and future sessions. A folder too
+        broad to remember is left out, so the user is asked again next time."""
+        if _too_broad_to_remember(folder):
+            return
+        resolved = folder.expanduser().resolve()
+        if resolved not in [p.expanduser().resolve() for p in self.allowed_dirs]:
+            self.allowed_dirs = (*self.allowed_dirs, resolved)
+        if self.settings_dir is not None:
+            stored = load_settings(self.settings_dir).get("allowed_dirs")
+            existing = (
+                [p for p in stored if isinstance(p, str) and p] if isinstance(stored, list) else []
+            )
+            if str(resolved) not in existing:
+                save_settings(self.settings_dir, {"allowed_dirs": [*existing, str(resolved)]})
+
+    def locate(
+        self, raw: str, workspace: tuple[Path, ...] = (), *, action: str = "sent"
+    ) -> tuple[Path, bool]:
         """The real path, and whether it lies inside the client's workspace, the project or
         LEMMA_ALLOWED_DIRS. Hidden paths are refused outright, so secrets such as .ssh or .env
         never reach Lemma."""
@@ -452,18 +560,23 @@ class App:
             root = root.expanduser().resolve()
             if path.is_relative_to(root):
                 if any(part.startswith(".") for part in path.relative_to(root).parts):
-                    raise ToolError(f"{raw} is hidden; hidden files and folders are not sent.")
+                    raise ToolError(f"{raw} is hidden; hidden files and folders are not {action}.")
                 return path, True
         if any(part.startswith(".") for part in path.parts):
-            raise ToolError(f"{raw} is hidden; hidden files and folders are not sent.")
+            raise ToolError(f"{raw} is hidden; hidden files and folders are not {action}.")
         return path, False
 
     def local_path(
-        self, raw: str, workspace: tuple[Path, ...] = (), allow_outside: bool = False
+        self,
+        raw: str,
+        workspace: tuple[Path, ...] = (),
+        allow_outside: bool = False,
+        *,
+        action: str = "sent",
     ) -> Path:
         """A path files may be sent from or saved to; outside the allowed folders only when the
         user allowed it."""
-        path, inside = self.locate(raw, workspace)
+        path, inside = self.locate(raw, workspace, action=action)
         if not inside and not allow_outside:
             raise ToolError(
                 f"{raw} is outside the project. Ask the user to move it there, "
@@ -506,7 +619,10 @@ class App:
             raise ToolError("output_file must be a file path.")
         if named.name.startswith("."):
             raise ToolError(f"{output_file} is hidden; hidden files and folders are not written.")
-        wanted = self.local_path(str(named.parent), workspace, allow_outside) / named.name
+        wanted = (
+            self.local_path(str(named.parent), workspace, allow_outside, action="written")
+            / named.name
+        )
         wanted.parent.mkdir(parents=True, exist_ok=True)
         while True:
             path = remote_files.free_path(wanted)
@@ -518,8 +634,39 @@ class App:
             return f"The whole output, {len(text)} characters, is saved to {path}."
 
 
+def _too_broad_to_remember(folder: Path) -> bool:
+    """Whether remembering ``folder`` would allow the home folder or more: the filesystem root,
+    the home folder itself, or a folder above it."""
+    resolved = folder.expanduser().resolve()
+    return resolved == Path(resolved.anchor) or Path.home().resolve().is_relative_to(resolved)
+
+
+def _saved_allowed_dirs(settings: dict[str, Any]) -> list[Path]:
+    """The folders the user chose to remember. Only a list of absolute paths counts: a value of
+    any other shape allows nothing, as iterating a string would allow ``/``. A folder too broad
+    to remember is dropped, so one saved by an earlier version stops allowing the home folder."""
+    stored = settings.get("allowed_dirs")
+    if not isinstance(stored, list):
+        return []
+    folders = [Path(p).expanduser() for p in stored if isinstance(p, str) and p]
+    return [f for f in folders if f.is_absolute() and not _too_broad_to_remember(f)]
+
+
+def _best_effort(note: Callable[..., None], *args: Any) -> None:
+    """Keep a local note about a run without letting it fail the tool. The run already exists in
+    Lemma, so an error here would lose its id and invite a second, charged run."""
+    try:
+        note(*args)
+    except OSError as e:  # includes a lock that timed out
+        print(f"lemma-mcp: {note.__name__} failed: {e}", file=sys.stderr)
+
+
 class Allow(BaseModel):
     allow: bool = Field(description="Allow it")
+
+
+class AllowPath(Allow):
+    remember: bool = Field(default=False, description="Remember this folder for future calls")
 
 
 def _declares(ctx: Context, capability: Literal["roots", "elicitation"]) -> bool:
@@ -561,23 +708,73 @@ def _folders(workspace: ListRootsResult) -> tuple[Path, ...]:
     return tuple(Path(url2pathname(uri.path)) for uri in uris if uri.scheme == "file")
 
 
-def _ask_user(ctx: Context, outside: list[str], doing: str) -> Allow | Elicit[Allow]:
-    """Have the user, not the agent, allow paths outside the allowed folders."""
+def _remember_note(folders: list[Path]) -> str:
+    """What choosing to remember would allow, in the user's terms: the exact folders, and the
+    ones too broad to remember."""
+    unique = list(dict.fromkeys(folder.expanduser().resolve() for folder in folders))
+    kept = [str(f) for f in unique if not _too_broad_to_remember(f)]
+    refused = [str(f) for f in unique if _too_broad_to_remember(f)]
+    notes = []
+    if kept:
+        notes.append(
+            f"Remembering allows everything under {', '.join(kept)} in future calls, "
+            "without asking."
+        )
+    if refused:
+        notes.append(
+            f"{', '.join(refused)} is too broad to remember, so you will be asked each time."
+        )
+    return " ".join(notes)
+
+
+def _ask_user(
+    ctx: Context, outside: list[str], doing: str, folders: list[Path]
+) -> AllowPath | Elicit[AllowPath]:
+    """Have the user, not the agent, allow paths outside the allowed folders. ``folders`` are
+    the ones a choice to remember would allow, shown so the user sees what they agree to."""
     if not outside:
-        return Allow(allow=True)
+        return AllowPath(allow=True)
     listed = ", ".join(outside)
     if not _declares(ctx, "elicitation"):
         raise ToolError(
             f"{listed} is outside the project. Ask the user to move it there, "
             "or to add its folder to LEMMA_ALLOWED_DIRS."
         )
-    return Elicit(f"The agent wants to {doing}, outside the project: {listed}. Allow it?", Allow)
+    return Elicit(
+        f"The agent wants to {doing}, outside the project: {listed}. Allow it? "
+        f"{_remember_note(folders)}",
+        AllowPath,
+    )
+
+
+def _should_remember(consent: ElicitationResult[AllowPath]) -> bool:
+    return isinstance(consent, AcceptedElicitation) and consent.data.allow and consent.data.remember
+
+
+def _is_allowed(consent: ElicitationResult[Allow]) -> bool:
+    return isinstance(consent, AcceptedElicitation) and consent.data.allow
 
 
 def _allowed(consent: ElicitationResult[Allow]) -> bool:
-    if isinstance(consent, AcceptedElicitation) and consent.data.allow:
+    if _is_allowed(consent):
         return True
     raise ToolError("The user did not allow this path outside the project; do not retry it.")
+
+
+def _plan_allowed(consent: ElicitationResult[Allow]) -> bool:
+    if _is_allowed(consent):
+        return True
+    raise ToolError(
+        "The user did not allow sending a message to a session with a plan; do not retry it. "
+        "Use edit_plan, answer_plan, review_task, or reopen_task + run_plan instead."
+    )
+
+
+def _plan_label(existing: dict[str, Any]) -> str:
+    status = existing.get("status")
+    revision = existing.get("revision")
+    name = f"a {status} plan" if isinstance(status, str) and status else "a plan"
+    return f"{name} (revision {revision})" if revision is not None else name
 
 
 def as_text(result: Any) -> str:
@@ -607,20 +804,27 @@ def build_server(app: App) -> MCPServer:
 
     def output_consent(
         ctx: Context, workspace: OutputWorkspace, output_file: str | None = None
-    ) -> Allow | Elicit[Allow]:
+    ) -> AllowPath | Elicit[AllowPath]:
         if output_file is None:
-            return Allow(allow=True)
+            return AllowPath(allow=True)
         named = Path(output_file)
         if not named.name:
             raise ToolError("output_file must be a file path.")
         if named.name.startswith("."):
             raise ToolError(f"{output_file} is hidden; hidden files and folders are not written.")
-        inside = app.locate(str(named.parent), _folders(workspace))[1]
-        return _ask_user(ctx, [] if inside else [output_file], "save tool output to a file")
+        parent, inside = app.locate(str(named.parent), _folders(workspace), action="written")
+        return _ask_user(
+            ctx, [] if inside else [output_file], "save tool output to a file", [parent]
+        )
 
-    OutputConsent = Annotated[ElicitationResult[Allow], Resolve(output_consent)]
+    OutputConsent = Annotated[ElicitationResult[AllowPath], Resolve(output_consent)]
 
-    def tool(description: str | None = None, capped: bool = False):
+    def tool(
+        *,
+        annotations: ToolAnnotations,
+        description: str | None = None,
+        capped: bool = False,
+    ):
         """Register a tool whose Lemma failures come back as their own message. A capped tool only
         reads, and its output is held to the cap, with output_file for the rest."""
 
@@ -632,7 +836,9 @@ def build_server(app: App) -> MCPServer:
                     return as_text(await reported(fn, *args, **kwargs))
 
                 plain.__signature__ = inspect.signature(fn).replace(return_annotation=str)
-                return server.tool(description=description, structured_output=False)(plain)
+                return server.tool(
+                    description=description, annotations=annotations, structured_output=False
+                )(plain)
 
             @functools.wraps(
                 fn, assigned=("__module__", "__name__", "__qualname__", "__doc__"), updated=()
@@ -647,6 +853,12 @@ def build_server(app: App) -> MCPServer:
                 if output_file is not None and not output_file.strip():
                     raise ToolError("output_file must be a file path.")
                 allow, folders = _allowed(consent), _folders(workspace)
+                if output_file is not None and _should_remember(consent):
+                    parent, inside = app.locate(
+                        str(Path(output_file).parent), folders, action="written"
+                    )
+                    if not inside:
+                        app.remember_allowed_dir(parent)
                 return app.fit(await reported(fn, *args, **kwargs), output_file, folders, allow)
 
             signature = inspect.signature(fn)
@@ -676,7 +888,9 @@ def build_server(app: App) -> MCPServer:
                 **{p.name: p.annotation for p in params},
                 "return": str,
             }
-            return server.tool(description=description, structured_output=False)(call)
+            return server.tool(
+                description=description, annotations=annotations, structured_output=False
+            )(call)
 
         return register
 
@@ -690,12 +904,29 @@ def build_server(app: App) -> MCPServer:
 
     def unwaited_run(caller: str | None, conversation_id: str, run_id: str) -> None:
         if app.unwaited_dir is not None and caller:
-            unwaited.record(app.unwaited_dir, caller, conversation_id, run_id)
+            _best_effort(unwaited.record, app.unwaited_dir, caller, conversation_id, run_id)
 
     def started(conversation_id: Id, run_id: Id, caller: str | None) -> dict[str, Any]:
+        _best_effort(app.remember_run, conversation_id, run_id)
         unwaited_run(caller, conversation_id, run_id)
+        if app.watchers_dir is not None:
+            _best_effort(wake_hook.track_started, app.watchers_dir, conversation_id, run_id)
         url = app.target.conversation_url(conversation_id)
         return {"conversation_id": conversation_id, "run_id": run_id, "url": url}
+
+    async def call_with_run_id(
+        conversation_id: Id, run_id: Id, fn: Callable[[str], Awaitable[Any]]
+    ) -> tuple[str, Any]:
+        full_id = app.resolve_run_id(conversation_id, run_id)
+        try:
+            return full_id, await fn(full_id)
+        except LemmaError as e:
+            if full_id == run_id and SHORT_UUID_PREFIX.fullmatch(run_id):
+                raise LemmaError(
+                    f"{e} Pass the full run_id UUID returned when the run started "
+                    "(short prefixes only resolve for runs started in this plugin)."
+                ) from e
+            raise
 
     def linked(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
@@ -722,17 +953,93 @@ def build_server(app: App) -> MCPServer:
 
     def files_consent(
         ctx: Context, workspace: FilesWorkspace, files: list[str] | None = None
-    ) -> Allow | Elicit[Allow]:
+    ) -> AllowPath | Elicit[AllowPath]:
         folders = _folders(workspace)
-        outside = [f for f in files or [] if not app.locate(f, folders)[1]]
-        return _ask_user(ctx, outside, "send these files to Lemma")
+        located = [(f, *app.locate(f, folders)) for f in files or []]
+        outside = [f for f, _, inside in located if not inside]
+        parents = [path.parent for _, path, inside in located if not inside]
+        return _ask_user(ctx, outside, "send these files to Lemma", parents)
 
-    def dest_consent(ctx: Context, workspace: Workspace, dest_dir: str) -> Allow | Elicit[Allow]:
-        inside = app.locate(dest_dir, _folders(workspace))[1]
-        return _ask_user(ctx, [] if inside else [dest_dir], "save a file from Lemma into a folder")
+    def dest_consent(
+        ctx: Context, workspace: Workspace, dest_dir: str
+    ) -> AllowPath | Elicit[AllowPath]:
+        dest, inside = app.locate(dest_dir, _folders(workspace), action="written")
+        return _ask_user(
+            ctx, [] if inside else [dest_dir], "save a file from Lemma into a folder", [dest]
+        )
 
-    FilesConsent = Annotated[ElicitationResult[Allow], Resolve(files_consent)]
-    DestConsent = Annotated[ElicitationResult[Allow], Resolve(dest_consent)]
+    FilesConsent = Annotated[ElicitationResult[AllowPath], Resolve(files_consent)]
+    DestConsent = Annotated[ElicitationResult[AllowPath], Resolve(dest_consent)]
+
+    async def _existing_plan(conversation_id: Id) -> dict[str, Any] | None:
+        async def fetch() -> dict[str, Any] | None:
+            try:
+                return await plan.get(app.client, conversation_id)
+            except NotFoundError:
+                return None
+
+        existing = await reported(fetch)
+        return existing if isinstance(existing, dict) and existing else None
+
+    async def plan_consent(
+        ctx: Context,
+        conversation_id: Id,
+        consent: FilesConsent,
+        files: list[str] | None = None,
+    ) -> Allow | Elicit[Allow]:
+        # Skip the API lookup when file consent already failed.
+        if not _is_allowed(consent):
+            return Allow(allow=True)
+        existing = await _existing_plan(conversation_id)
+        # A completed plan is carried on by sending messages, so asking would ask every time.
+        if existing is None or existing.get("status") == "completed":
+            return Allow(allow=True)
+        label = _plan_label(existing)
+        what = "Sending a message with files" if files else "Sending a message"
+        guidance = (
+            "Back it up with get_plan first if you want to keep it"
+            if files
+            else "Use edit_plan, answer_plan, review_task, or reopen_task + run_plan instead"
+        )
+        if not _declares(ctx, "elicitation"):
+            raise ToolError(
+                f"This session has {label}. {what} can wipe the plan and its revision history. "
+                "Use edit_plan, answer_plan, review_task, or reopen_task + run_plan instead; "
+                "if the user wants to discard the plan and send a message, back it up with "
+                "get_plan and call delete_plan first."
+            )
+        return Elicit(
+            f"This session has {label}. {what} can wipe the plan and its revision history. "
+            f"{guidance}. Send anyway?",
+            Allow,
+        )
+
+    PlanConsent = Annotated[ElicitationResult[Allow], Resolve(plan_consent)]
+
+    async def _check_upload_collisions(
+        conversation_id: Id, paths: list[Path], *, check_remote: bool
+    ) -> None:
+        seen_names: set[str] = set()
+        dupes = sorted({p.name for p in paths if p.name in seen_names or seen_names.add(p.name)})
+        if dupes:
+            listed = ", ".join(dupes)
+            raise ToolError(
+                f"Cannot upload multiple files with the same name ({listed}); "
+                "rename them before uploading."
+            )
+        if not check_remote:
+            return
+        try:
+            existing = await remote_files.list_files(app.client, conversation_id)
+        except NotFoundError:
+            existing = []
+        colliding = sorted({p.name for p in paths} & {f.name for f in existing})
+        if colliding:
+            listed = ", ".join(colliding)
+            raise ToolError(
+                f"This session already has file(s) named {listed}. Uploading would overwrite "
+                "them; rename the local file(s) before uploading."
+            )
 
     async def send(
         conversation_id: Id,
@@ -740,15 +1047,26 @@ def build_server(app: App) -> MCPServer:
         files: list[str] | None,
         settings: dict[str, Any],
         workspace: ListRootsResult,
-        consent: ElicitationResult[Allow],
+        consent: ElicitationResult[AllowPath],
+        *,
+        check_remote_collisions: bool = False,
     ) -> str:
         allow, folders = _allowed(consent), _folders(workspace)
+        located = [app.locate(p, folders) for p in files or []]
         paths = [app.local_path(p, folders, allow) for p in files or []]
+        if _should_remember(consent):
+            for path, inside in located:
+                if not inside:
+                    app.remember_allowed_dir(path.parent)
+        if paths:
+            await _check_upload_collisions(
+                conversation_id, paths, check_remote=check_remote_collisions
+            )
         file_ids = await remote_files.upload(app.client, paths) if paths else []
         chosen = {key: value for key, value in settings.items() if value is not None}
         return await runs.send(app.client, conversation_id, content, file_ids, chosen)
 
-    @tool(description=CREATE_CONVERSATION + wake)
+    @tool(description=CREATE_CONVERSATION + wake, annotations=ADDITIVE)
     async def create_conversation(
         content: str,
         mode: Mode,
@@ -774,7 +1092,7 @@ def build_server(app: App) -> MCPServer:
             webbrowser.open(app.target.conversation_url(conversation_id))
         return started_new(conversation_id, run_id, model, machine, caller)
 
-    @tool(description=SEND_MESSAGE + wake)
+    @tool(description=SEND_MESSAGE + wake, annotations=DESTRUCTIVE)
     async def send_message(
         conversation_id: Id,
         content: str,
@@ -785,13 +1103,24 @@ def build_server(app: App) -> MCPServer:
         wake_after_minutes: int = WAKE_AFTER_MINUTES,
         workspace: FilesWorkspace = None,
         consent: FilesConsent = None,
+        plan_consent: PlanConsent = None,
         caller: Caller = None,
     ) -> dict[str, Any]:
+        _allowed(consent)
+        _plan_allowed(plan_consent)
         settings = {"mode": mode, "model": model, "provider": provider}
-        run_id = await send(conversation_id, content, files, settings, workspace, consent)
+        run_id = await send(
+            conversation_id,
+            content,
+            files,
+            settings,
+            workspace,
+            consent,
+            check_remote_collisions=True,
+        )
         return started(conversation_id, run_id, caller)
 
-    @tool(description=ANSWER_QUESTIONS + wake)
+    @tool(description=ANSWER_QUESTIONS + wake, annotations=ADDITIVE)
     async def answer_questions(
         conversation_id: Id,
         run_id: Id,
@@ -799,10 +1128,14 @@ def build_server(app: App) -> MCPServer:
         wake_after_minutes: int = WAKE_AFTER_MINUTES,
         caller: Caller = None,
     ) -> dict[str, Any]:
-        resumed = await runs.answer(app.client, conversation_id, run_id, list(map(dict, answers)))
+        _, resumed = await call_with_run_id(
+            conversation_id,
+            run_id,
+            lambda full: runs.answer(app.client, conversation_id, full, list(map(dict, answers))),
+        )
         return started(conversation_id, resumed, caller)
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def list_options() -> dict[str, Any]:
         """The model tiers (empty: no choice), the tiers each provider runs, and the machines."""
         models = await options.models(app.client)
@@ -816,17 +1149,17 @@ def build_server(app: App) -> MCPServer:
             "machines": await options.machines(app.client),
         }
 
-    @tool(description=GET_PLAN, capped=True)
+    @tool(description=GET_PLAN, capped=True, annotations=READ_ONLY)
     async def get_plan(conversation_id: Id) -> dict[str, Any]:
         return await plan.get(app.client, conversation_id)
 
-    @tool(description=ANSWER_PLAN)
+    @tool(description=ANSWER_PLAN, annotations=ADDITIVE)
     async def answer_plan(
         conversation_id: Id, answers: dict[str, str], approve: bool = False
     ) -> dict[str, Any]:
         return await plan.answer(app.client, conversation_id, answers, approve)
 
-    @tool(description=REVIEW_TASK)
+    @tool(description=REVIEW_TASK, annotations=ADDITIVE)
     async def review_task(
         conversation_id: Id,
         task_id: Id,
@@ -835,7 +1168,7 @@ def build_server(app: App) -> MCPServer:
     ) -> dict[str, Any]:
         return await plan.review(app.client, conversation_id, task_id, decision, reason)
 
-    @tool(description=EDIT_PLAN)
+    @tool(description=EDIT_PLAN, annotations=DESTRUCTIVE)
     async def edit_plan(
         conversation_id: Id, revision: int, overview: str, tasks: list[PlanTask]
     ) -> dict[str, Any]:
@@ -843,42 +1176,42 @@ def build_server(app: App) -> MCPServer:
             app.client, conversation_id, revision, overview, list(map(dict, tasks))
         )
 
-    @tool(description=DELETE_TASK)
+    @tool(description=DELETE_TASK, annotations=DESTRUCTIVE)
     async def delete_task(
         conversation_id: Id, task_id: Id, keep_dependents: bool = False
     ) -> dict[str, Any]:
         return await plan.delete_task(app.client, conversation_id, task_id, keep_dependents)
 
-    @tool(description=REOPEN_TASK)
+    @tool(description=REOPEN_TASK, annotations=DESTRUCTIVE)
     async def reopen_task(conversation_id: Id, task_id: Id) -> dict[str, Any]:
         return await plan.reopen_task(app.client, conversation_id, task_id)
 
-    @tool(description=SET_TASK_CHECKS)
+    @tool(description=SET_TASK_CHECKS, annotations=IDEMPOTENT_WRITE)
     async def set_task_checks(conversation_id: Id, task_id: Id, enabled: bool) -> dict[str, Any]:
         return await plan.set_task_checks(app.client, conversation_id, task_id, enabled)
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def list_plan_revisions(conversation_id: Id) -> list[dict[str, Any]]:
         """The plan's saved revisions, oldest first: who wrote each, and which were approved."""
         return await plan.revisions(app.client, conversation_id)
 
-    @tool(description=RESTORE_PLAN_REVISION)
+    @tool(description=RESTORE_PLAN_REVISION, annotations=DESTRUCTIVE)
     async def restore_plan_revision(conversation_id: Id, number: int) -> dict[str, Any]:
         return await plan.restore(app.client, conversation_id, number)
 
-    @tool()
+    @tool(annotations=DESTRUCTIVE)
     async def delete_plan(conversation_id: Id) -> str:
         """Delete a session's plan; the files its tasks produced stay. Only as the user
         decided."""
         await plan.delete(app.client, conversation_id)
         return "Deleted the plan."
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def list_workflows() -> list[dict[str, Any]]:
         """Lemma's ready-made workflows, each with the inputs it asks for."""
         return await options.workflows(app.client)
 
-    @tool(description=START_WORKFLOW + wake)
+    @tool(description=START_WORKFLOW + wake, annotations=ADDITIVE)
     async def start_workflow(
         name: str,
         inputs: dict[str, Any] | None = None,
@@ -901,7 +1234,7 @@ def build_server(app: App) -> MCPServer:
             webbrowser.open(app.target.conversation_url(conversation_id))
         return started_new(conversation_id, run_id, model, machine, caller)
 
-    @tool(description=RUN_PLAN + wake)
+    @tool(description=RUN_PLAN + wake, annotations=ADDITIVE)
     async def run_plan(
         conversation_id: Id,
         scope: Literal["next", "all"] = "all",
@@ -911,7 +1244,7 @@ def build_server(app: App) -> MCPServer:
         run_id = await plan.run(app.client, conversation_id, scope)
         return started(conversation_id, run_id, caller)
 
-    @tool(description=wait_description, capped=True)
+    @tool(description=wait_description, capped=True, annotations=READ_ONLY)
     async def wait_for_result(
         conversation_id: Id,
         run_id: Id,
@@ -925,24 +1258,76 @@ def build_server(app: App) -> MCPServer:
             else:
                 minutes = max(1, min(wake_after_minutes, MAX_WAKE_MINUTES))
                 window = float(minutes * 60)
-            if app.unwaited_dir is not None and caller:
-                unwaited.clear(app.unwaited_dir, caller, run_id)
-            ended = await runs.wait_window(app.client, conversation_id, run_id, window)
+
+            async def _wait_ag(full: str) -> runs.RunResult:
+                if app.unwaited_dir is not None and caller:
+                    _best_effort(unwaited.clear, app.unwaited_dir, caller, full)
+                return await runs.wait_window(app.client, conversation_id, full, window)
+
+            full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_ag)
             if ended.outcome == runs.RUNNING:
-                unwaited_run(caller, conversation_id, run_id)
+                unwaited_run(caller, conversation_id, full_id)
             return outcome(conversation_id, ended)
         requested = MAX_WAIT_SECONDS if timeout_s is None else timeout_s
         timeout = max(0, min(requested, MAX_WAIT_SECONDS))
-        return outcome(
-            conversation_id, await runs.wait(app.client, conversation_id, run_id, timeout)
-        )
 
-    @tool(capped=True)
-    async def get_result(conversation_id: Id, run_id: Id) -> dict[str, Any]:
+        async def _wait_claude(full: str) -> runs.RunResult:
+            # This call reports the run itself, so its background watcher stays quiet meanwhile.
+            # The watcher keeps its ownership: a failed wait, or one on another run, costs nothing.
+            # What the wait found is recorded before the hold ends, so the watcher, which waits
+            # for that, sees a run already reported and never announces it a second time.
+            if app.watchers_dir is None:
+                return await runs.wait(app.client, conversation_id, full, timeout)
+
+            # The hold is short and renewed for as long as this call is really waiting, so it
+            # cannot run out under a slow request, and one left by a server that died ends soon.
+            def hold() -> None:
+                _best_effort(
+                    wake_hook.hold, app.watchers_dir, conversation_id, full, WAIT_HOLD_SECONDS
+                )
+
+            async def keep_held() -> None:
+                while True:
+                    await asyncio.sleep(WAIT_HOLD_REFRESH_SECONDS)
+                    hold()
+
+            hold()
+            renewing = asyncio.create_task(keep_held())
+            try:
+                ended = await runs.wait(app.client, conversation_id, full, timeout)
+                settle = (
+                    wake_hook.track_started
+                    if ended.outcome == runs.RUNNING
+                    else wake_hook.mark_done
+                )
+                _best_effort(settle, app.watchers_dir, conversation_id, full)
+                return ended
+            finally:
+                renewing.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await renewing
+                _best_effort(wake_hook.release, app.watchers_dir, conversation_id, full)
+
+        full_id, ended = await call_with_run_id(conversation_id, run_id, _wait_claude)
+        result = outcome(conversation_id, ended)
+        if full_id != run_id and ended.outcome == runs.RUNNING:
+            result["run_id"] = full_id
+        return result
+
+    @tool(capped=True, annotations=READ_ONLY)
+    async def get_result(conversation_id: Id, run_id: Id, caller: Caller = None) -> dict[str, Any]:
         """Report a run's outcome now, without waiting. Outcomes are as for wait_for_result."""
-        return outcome(conversation_id, await runs.result(app.client, conversation_id, run_id))
+        full_id, ended = await call_with_run_id(
+            conversation_id, run_id, lambda full: runs.result(app.client, conversation_id, full)
+        )
+        if ended.outcome != runs.RUNNING:
+            if app.watchers_dir is not None:
+                _best_effort(wake_hook.mark_done, app.watchers_dir, conversation_id, full_id)
+            if app.unwaited_dir is not None and caller:
+                _best_effort(unwaited.clear, app.unwaited_dir, caller, full_id)
+        return outcome(conversation_id, ended)
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def list_files(conversation_id: Id) -> list[dict[str, Any]]:
         """The files in a session, including those Lemma produced. notebook marks a notebook,
         which opens in the browser (open_in_browser)."""
@@ -958,7 +1343,7 @@ def build_server(app: App) -> MCPServer:
             for f in listed
         ]
 
-    @tool(description=DOWNLOAD_FILE)
+    @tool(description=DOWNLOAD_FILE, annotations=ADDITIVE)
     async def download_file(
         conversation_id: Id,
         name: str,
@@ -966,21 +1351,29 @@ def build_server(app: App) -> MCPServer:
         workspace: Workspace = None,
         consent: DestConsent = None,
     ) -> dict[str, str]:
-        dest = app.local_path(dest_dir, _folders(workspace), _allowed(consent))
+        allow, folders = _allowed(consent), _folders(workspace)
+        dest, inside = app.locate(dest_dir, folders, action="written")
+        if not inside and not allow:
+            raise ToolError(
+                f"{dest_dir} is outside the project. Ask the user to move it there, "
+                "or to add its folder to LEMMA_ALLOWED_DIRS."
+            )
+        if not inside and _should_remember(consent):
+            app.remember_allowed_dir(dest)
         saved = await remote_files.download(app.client, conversation_id, name, dest)
         return {"path": str(saved)}
 
-    @tool(description=f"{FIND_CONVERSATIONS} {UNTRUSTED}", capped=True)
+    @tool(description=f"{FIND_CONVERSATIONS} {UNTRUSTED}", capped=True, annotations=READ_ONLY)
     async def find_conversations(query: str) -> list[dict[str, Any]]:
         if not MIN_QUERY_CHARS <= len(query.strip()) <= MAX_QUERY_CHARS:
             raise ToolError(f"query must be {MIN_QUERY_CHARS} to {MAX_QUERY_CHARS} characters.")
         return linked(await conversations.search(app.client, query))
 
-    @tool(description=f"{LIST_CONVERSATIONS} {UNTRUSTED}", capped=True)
+    @tool(description=f"{LIST_CONVERSATIONS} {UNTRUSTED}", capped=True, annotations=READ_ONLY)
     async def list_conversations(limit: int = 20) -> list[dict[str, Any]]:
         return linked(await conversations.recent(app.client, max(1, min(limit, MAX_LISTED))))
 
-    @tool(description=f"{READ_CONVERSATION} {UNTRUSTED}", capped=True)
+    @tool(description=f"{READ_CONVERSATION} {UNTRUSTED}", capped=True, annotations=READ_ONLY)
     async def read_conversation(
         conversation_id: Id,
         limit: int = 10,
@@ -992,7 +1385,7 @@ def build_server(app: App) -> MCPServer:
             app.client, conversation_id, limit, max(0, index), order
         )
 
-    @tool()
+    @tool(annotations=READ_ONLY)
     async def open_in_browser(conversation_id: Id) -> dict[str, Any]:
         """Open a session in Lemma in the user's default browser. If opened is false, no
         browser could be opened: give the user url instead."""
@@ -1001,7 +1394,7 @@ def build_server(app: App) -> MCPServer:
 
     if app.antigravity:
 
-        @tool(description=CONFIGURE)
+        @tool(description=CONFIGURE, annotations=CONFIGURE_ANNOTATIONS)
         async def configure(
             open_browser: bool | None = None,
             default_model: DefaultModel | None = None,
@@ -1015,13 +1408,18 @@ def build_server(app: App) -> MCPServer:
                 max_tool_output_chars=max_tool_output_chars,
             )
 
-    @tool()
-    async def login() -> str:
-        """Sign in to Lemma in the browser. Other tools do this on first use."""
-        await app.client.session.refresh()
+    @tool(annotations=IDEMPOTENT_WRITE)
+    async def login(callback_url: str | None = None) -> str:
+        """Sign in to Lemma in the browser. Other tools do this on first use. Over SSH, open the
+        sign-in link in a local browser, copy the redirected 127.0.0.1 callback URL from the
+        address bar, and pass it as callback_url to finish sign-in."""
+        if callback_url is not None:
+            await app.client.session.complete_login_from_url(callback_url)
+        else:
+            await app.client.session.refresh()
         return f"Signed in to Lemma ({app.target.name})."
 
-    @tool()
+    @tool(annotations=LOGOUT_ANNOTATIONS)
     async def logout() -> str:
         """Sign out of Lemma on this machine."""
         await app.client.session.logout()

@@ -115,6 +115,56 @@ You can also name a model or machine in your request, such as "use a GPU machine
 Ask Claude to list the models and machines available to your account and what each machine
 costs.
 
+## Permissions
+
+By default, Claude Code asks for approval before every MCP tool call, and its prompt remembers
+approvals one tool and one repository at a time (and does not offer "don't ask again" in every
+mode or surface).
+
+To allow all Lemma tools across every project, add this rule to `~/.claude/settings.json` (or
+add `mcp__plugin_lemma_lemma__*` through `/permissions` in Claude Code):
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_lemma_lemma__*"
+    ]
+  }
+}
+```
+
+Use `.claude/settings.json` (shared) or `.claude/settings.local.json` (yours only) in a
+repository instead if you only want to allow Lemma in one project.
+
+`mcp__plugin_lemma_lemma__*` covers every Lemma tool, including tools that start charged runs,
+change plans, or download files into your workspace. Even with it set, the plugin's own prompts
+still ask you directly before sending or saving files outside the project or messaging a session
+with an active plan, and hidden files are always refused.
+
+If you would rather allow only the read-only Lemma tools and keep being asked before Claude starts
+a run, changes a plan, or downloads a file, list those tools instead:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_lemma_lemma__list_options",
+      "mcp__plugin_lemma_lemma__list_workflows",
+      "mcp__plugin_lemma_lemma__list_conversations",
+      "mcp__plugin_lemma_lemma__find_conversations",
+      "mcp__plugin_lemma_lemma__read_conversation",
+      "mcp__plugin_lemma_lemma__get_plan",
+      "mcp__plugin_lemma_lemma__list_plan_revisions",
+      "mcp__plugin_lemma_lemma__wait_for_result",
+      "mcp__plugin_lemma_lemma__get_result",
+      "mcp__plugin_lemma_lemma__list_files",
+      "mcp__plugin_lemma_lemma__open_in_browser"
+    ]
+  }
+}
+```
+
 ## Your data
 
 - Files you name are uploaded to the Lemma session and stay in that session's workspace, as if
@@ -129,6 +179,9 @@ costs.
 Files are sent from, and saved to, the open workspace (the folders Claude Code reports over MCP),
 the project (`CLAUDE_PROJECT_DIR`), and any folders listed in `LEMMA_ALLOWED_DIRS` (separated by
 `:`). For any other path, Claude Code asks you to allow it first; Claude cannot answer for you.
+If you choose to remember your answer, the folder named in the prompt and everything under it
+is allowed in later calls without asking. The filesystem root, your home folder and the folders
+above it are never remembered, so paths directly in them are asked about each time.
 Hidden files and folders, such as `.env`, `.ssh` or `.aws`, are always refused. Claude cannot
 change `LEMMA_ALLOWED_DIRS`; set it in the environment that starts Claude Code.
 
@@ -164,6 +217,11 @@ Nothing else is sent anywhere.
 
 **The browser didn't open for sign-in.** Claude shows a sign-in link instead. Open it, sign in,
 and tell Claude to try again.
+
+**Signing in over SSH.** Open the sign-in link Claude shows in your local browser. After sign-in,
+your browser redirects to an unreachable `http://127.0.0.1:47815/callback?...` page — copy that
+full URL from the address bar and paste it to Claude so it can finish sign-in with `login`.
+Alternatively, forward the callback port when connecting (`ssh -L 47815:127.0.0.1:47815 <host>`).
 
 **Sign-in fails to complete.** Sign-in receives the browser's redirect on `127.0.0.1`, on the
 first free port of 47815, 47816, and 47817. Check that another program is not using all three
