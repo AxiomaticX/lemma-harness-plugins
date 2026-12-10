@@ -21,6 +21,7 @@ TOOLS = {
     "get_plan",
     "answer_plan",
     "review_task",
+    "accept_task_result",
     "edit_plan",
     "delete_task",
     "reopen_task",

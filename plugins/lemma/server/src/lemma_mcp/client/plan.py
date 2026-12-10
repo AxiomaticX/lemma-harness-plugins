@@ -55,6 +55,15 @@ async def review(
     )
 
 
+async def accept(
+    client: LemmaClient, conversation_id: str, task_id: str, reason: str
+) -> dict[str, Any]:
+    """Accept a failed task's result as it is; the checks it did not pass are waived."""
+    return await _on_current(
+        client, conversation_id, f"/tasks/{task_id}/accept", {"reason": reason}
+    )
+
+
 async def edit(
     client: LemmaClient,
     conversation_id: str,

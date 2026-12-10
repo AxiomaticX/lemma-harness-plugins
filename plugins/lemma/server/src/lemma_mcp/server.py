@@ -178,7 +178,13 @@ ANSWER_PLAN = (
 )
 REVIEW_TASK = (
     "Decide a finished task that waits on review: approve, disapprove or waive, with a reason. "
+    "A failed task is not waiting on review: use accept_task_result, or reopen_task + run_plan. "
     "Only decide as the user decided."
+)
+ACCEPT_TASK_RESULT = (
+    "Accept a failed task's result as it is, with the user's reason: the checks it did not pass "
+    "are recorded as waived, the task is completed and the plan can go on. No run is started. "
+    "Only for a task whose status is failed, and only as the user decided."
 )
 RUN_PLAN = (
     "Run an approved plan: scope next for its next task, or all for every task until one needs "
@@ -1167,6 +1173,12 @@ def build_server(app: App) -> MCPServer:
         reason: str = "",
     ) -> dict[str, Any]:
         return await plan.review(app.client, conversation_id, task_id, decision, reason)
+
+    @tool(description=ACCEPT_TASK_RESULT, annotations=ADDITIVE)
+    async def accept_task_result(
+        conversation_id: Id, task_id: Id, reason: Annotated[str, Field(min_length=1)]
+    ) -> dict[str, Any]:
+        return await plan.accept(app.client, conversation_id, task_id, reason)
 
     @tool(description=EDIT_PLAN, annotations=DESTRUCTIVE)
     async def edit_plan(
