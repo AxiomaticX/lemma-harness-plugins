@@ -518,7 +518,7 @@ class App:
             )
         return run_id
 
-    def _project(self, workspace: tuple[Path, ...]) -> tuple[Path, ...]:
+    def _project(self, workspace: tuple[Path, ...], caller: str | None = None) -> tuple[Path, ...]:
         """The project folders: CLAUDE_PROJECT_DIR, or, only when the client reports no
         workspace, the fallback and Antigravity's scratch folders, where the app's agent works
         when no folder is open."""
@@ -527,13 +527,12 @@ class App:
         if workspace or self.fallback_dir is None:
             return ()
         self.fallback_dir.mkdir(parents=True, exist_ok=True)
-        # brain/ is each conversation's scratch. Dot-directories inside it stay hidden.
-        scratch = (
-            ()
-            if self.scratch_dir is None
-            else (self.scratch_dir, self.scratch_dir.parent / "brain")
-        )
-        return (self.fallback_dir, *scratch)
+        roots = [self.fallback_dir]
+        if self.scratch_dir is not None:
+            roots.append(self.scratch_dir)
+            if caller and unwaited.SAFE_ID.fullmatch(caller):
+                roots.append(self.scratch_dir.parent / "brain" / caller / "scratch")
+        return tuple(roots)
 
     def remember_allowed_dir(self, folder: Path) -> None:
         """Remember a user-approved outside folder for this and future sessions. A folder too
@@ -552,12 +551,17 @@ class App:
                 save_settings(self.settings_dir, {"allowed_dirs": [*existing, str(resolved)]})
 
     def locate(
-        self, raw: str, workspace: tuple[Path, ...] = (), *, action: str = "sent"
+        self,
+        raw: str,
+        workspace: tuple[Path, ...] = (),
+        *,
+        action: str = "sent",
+        caller: str | None = None,
     ) -> tuple[Path, bool]:
         """The real path, and whether it lies inside the client's workspace, the project or
         LEMMA_ALLOWED_DIRS. Hidden paths are refused outright, so secrets such as .ssh or .env
         never reach Lemma."""
-        project = self._project(workspace)
+        project = self._project(workspace, caller)
         path = Path(raw).expanduser()
         base = next(iter((*workspace, *project)), None) or Path.cwd()
         path = (path if path.is_absolute() else base / path).resolve()
@@ -578,10 +582,11 @@ class App:
         allow_outside: bool = False,
         *,
         action: str = "sent",
+        caller: str | None = None,
     ) -> Path:
         """A path files may be sent from or saved to; outside the allowed folders only when the
         user allowed it."""
-        path, inside = self.locate(raw, workspace, action=action)
+        path, inside = self.locate(raw, workspace, action=action, caller=caller)
         if not inside and not allow_outside:
             raise ToolError(
                 f"{raw} is outside the project. Ask the user to move it there, "
@@ -595,13 +600,15 @@ class App:
         output_file: str | None,
         workspace: tuple[Path, ...] = (),
         allow_outside: bool = False,
+        *,
+        caller: str | None = None,
     ) -> str:
         """``result`` as text: saved whole to ``output_file`` when one is given, otherwise within
         the output cap, with a note on how to get the rest."""
         text = as_text(result)
         if output_file is not None:
             try:
-                return self._save(text, output_file, workspace, allow_outside)
+                return self._save(text, output_file, workspace, allow_outside, caller=caller)
             except (OSError, UnicodeError) as e:
                 raise ToolError(f"Could not save the output to {output_file}: {e}") from e
         if len(text) <= self.max_output_chars:
@@ -616,6 +623,8 @@ class App:
         output_file: str,
         workspace: tuple[Path, ...] = (),
         allow_outside: bool = False,
+        *,
+        caller: str | None = None,
     ) -> str:
         """Resolve only the folder, so a link already at the file's name counts as taken and is
         never written through."""
@@ -625,7 +634,9 @@ class App:
         if named.name.startswith("."):
             raise ToolError(f"{output_file} is hidden; hidden files and folders are not written.")
         wanted = (
-            self.local_path(str(named.parent), workspace, allow_outside, action="written")
+            self.local_path(
+                str(named.parent), workspace, allow_outside, action="written", caller=caller
+            )
             / named.name
         )
         wanted.parent.mkdir(parents=True, exist_ok=True)
@@ -817,7 +828,9 @@ def build_server(app: App) -> MCPServer:
             raise ToolError("output_file must be a file path.")
         if named.name.startswith("."):
             raise ToolError(f"{output_file} is hidden; hidden files and folders are not written.")
-        parent, inside = app.locate(str(named.parent), _folders(workspace), action="written")
+        parent, inside = app.locate(
+            str(named.parent), _folders(workspace), action="written", caller=_caller(ctx)
+        )
         return _ask_user(
             ctx, [] if inside else [output_file], "save tool output to a file", [parent]
         )
@@ -845,6 +858,9 @@ def build_server(app: App) -> MCPServer:
                     description=description, annotations=annotations, structured_output=False
                 )(plain)
 
+            signature = inspect.signature(fn)
+            has_caller = "caller" in signature.parameters
+
             @functools.wraps(
                 fn, assigned=("__module__", "__name__", "__qualname__", "__doc__"), updated=()
             )
@@ -853,6 +869,7 @@ def build_server(app: App) -> MCPServer:
                 output_file: str | None = None,
                 workspace: OutputWorkspace = None,
                 consent: OutputConsent = None,
+                caller: Caller = None,
                 **kwargs: Any,
             ) -> str:
                 if output_file is not None and not output_file.strip():
@@ -860,13 +877,20 @@ def build_server(app: App) -> MCPServer:
                 allow, folders = _allowed(consent), _folders(workspace)
                 if output_file is not None and _should_remember(consent):
                     parent, inside = app.locate(
-                        str(Path(output_file).parent), folders, action="written"
+                        str(Path(output_file).parent), folders, action="written", caller=caller
                     )
                     if not inside:
                         app.remember_allowed_dir(parent)
-                return app.fit(await reported(fn, *args, **kwargs), output_file, folders, allow)
+                if has_caller:
+                    kwargs["caller"] = caller
+                return app.fit(
+                    await reported(fn, *args, **kwargs),
+                    output_file,
+                    folders,
+                    allow,
+                    caller=caller,
+                )
 
-            signature = inspect.signature(fn)
             extra = [
                 inspect.Parameter(
                     "output_file",
@@ -887,6 +911,15 @@ def build_server(app: App) -> MCPServer:
                     annotation=OutputConsent,
                 ),
             ]
+            if not has_caller:
+                extra.append(
+                    inspect.Parameter(
+                        "caller",
+                        inspect.Parameter.KEYWORD_ONLY,
+                        default=None,
+                        annotation=Caller,
+                    )
+                )
             params = [*signature.parameters.values(), *extra]
             call.__signature__ = signature.replace(parameters=params, return_annotation=str)
             call.__annotations__ = {
@@ -959,8 +992,8 @@ def build_server(app: App) -> MCPServer:
     def files_consent(
         ctx: Context, workspace: FilesWorkspace, files: list[str] | None = None
     ) -> AllowPath | Elicit[AllowPath]:
-        folders = _folders(workspace)
-        located = [(f, *app.locate(f, folders)) for f in files or []]
+        folders, caller = _folders(workspace), _caller(ctx)
+        located = [(f, *app.locate(f, folders, caller=caller)) for f in files or []]
         outside = [f for f, _, inside in located if not inside]
         parents = [path.parent for _, path, inside in located if not inside]
         return _ask_user(ctx, outside, "send these files to Lemma", parents)
@@ -968,7 +1001,9 @@ def build_server(app: App) -> MCPServer:
     def dest_consent(
         ctx: Context, workspace: Workspace, dest_dir: str
     ) -> AllowPath | Elicit[AllowPath]:
-        dest, inside = app.locate(dest_dir, _folders(workspace), action="written")
+        dest, inside = app.locate(
+            dest_dir, _folders(workspace), action="written", caller=_caller(ctx)
+        )
         return _ask_user(
             ctx, [] if inside else [dest_dir], "save a file from Lemma into a folder", [dest]
         )
@@ -1055,10 +1090,11 @@ def build_server(app: App) -> MCPServer:
         consent: ElicitationResult[AllowPath],
         *,
         check_remote_collisions: bool = False,
+        caller: str | None = None,
     ) -> str:
         allow, folders = _allowed(consent), _folders(workspace)
-        located = [app.locate(p, folders) for p in files or []]
-        paths = [app.local_path(p, folders, allow) for p in files or []]
+        located = [app.locate(p, folders, caller=caller) for p in files or []]
+        paths = [app.local_path(p, folders, allow, caller=caller) for p in files or []]
         if _should_remember(consent):
             for path, inside in located:
                 if not inside:
@@ -1092,6 +1128,7 @@ def build_server(app: App) -> MCPServer:
             {"mode": mode, **app.starting(model, provider, machine)},
             workspace,
             consent,
+            caller=caller,
         )
         if app.open_browser:
             webbrowser.open(app.target.conversation_url(conversation_id))
@@ -1122,6 +1159,7 @@ def build_server(app: App) -> MCPServer:
             workspace,
             consent,
             check_remote_collisions=True,
+            caller=caller,
         )
         return started(conversation_id, run_id, caller)
 
@@ -1234,7 +1272,9 @@ def build_server(app: App) -> MCPServer:
             "workflow": {"name": name, "inputs": inputs or {}},
             **app.starting(model, provider, machine),
         }
-        run_id = await send(conversation_id, None, files, settings, workspace, consent)
+        run_id = await send(
+            conversation_id, None, files, settings, workspace, consent, caller=caller
+        )
         if app.open_browser:
             webbrowser.open(app.target.conversation_url(conversation_id))
         return started_new(conversation_id, run_id, model, machine, caller)
@@ -1355,9 +1395,10 @@ def build_server(app: App) -> MCPServer:
         dest_dir: str,
         workspace: Workspace = None,
         consent: DestConsent = None,
+        caller: Caller = None,
     ) -> dict[str, str]:
         allow, folders = _allowed(consent), _folders(workspace)
-        dest, inside = app.locate(dest_dir, folders, action="written")
+        dest, inside = app.locate(dest_dir, folders, action="written", caller=caller)
         if not inside and not allow:
             raise ToolError(
                 f"{dest_dir} is outside the project. Ask the user to move it there, "

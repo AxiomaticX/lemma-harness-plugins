@@ -701,17 +701,72 @@ def test_antigravity_scratch_counts_only_when_the_client_reports_no_workspace(
     made = scratch / "demo" / "data.csv"
 
     assert unrooted.locate(str(made), ()) == (made.resolve(), True)
-    conversation = data / "brain" / "a09cf3fb-a500-4a69-975b-4fd7fdeb59a9" / "scratch" / "paper.pdf"
-    assert unrooted.locate(str(conversation), ()) == (conversation.resolve(), True)
-    for raw, reported in [
-        (made, (workspace,)),
-        (scratch / "demo" / ".env", ()),
-        (conversation, (workspace,)),
-        (conversation.parent.parent / ".system_generated" / "secret", ()),
-        (conversation.parent / ".env", ()),
+    conv = "a09cf3fb-a500-4a69-975b-4fd7fdeb59a9"
+    conv_scratch = data / "brain" / conv / "scratch"
+    paper = conv_scratch / "paper.pdf"
+    assert unrooted.locate(str(paper), (), caller=conv) == (paper.resolve(), True)
+    for raw, reported, caller in [
+        (made, (workspace,), None),
+        (scratch / "demo" / ".env", (), None),
+        (paper, (), None),
+        (paper, (workspace,), conv),
+        (paper, (), "other-conversation"),
+        (paper, (), f"../{conv}"),
+        (data / "brain" / conv / "artifact.html", (), conv),
+        (data / "brain" / conv / ".system_generated" / "secret", (), conv),
+        (conv_scratch / ".env", (), conv),
     ]:
         with pytest.raises(ToolError, match="hidden"):
-            unrooted.locate(str(raw), reported)
+            unrooted.locate(str(raw), reported, caller=caller)
+
+
+async def test_download_file_allows_only_the_calling_antigravity_conversations_scratch(
+    app: App, api, tmp_path: Path
+):
+    data = tmp_path / ".gemini" / "antigravity"
+    conv = "a09cf3fb-a500-4a69-975b-4fd7fdeb59a9"
+    own_scratch = data / "brain" / conv / "scratch"
+    other_scratch = data / "brain" / "other-conv" / "scratch"
+    api.get("https://api.test/conversations/c1").mock(
+        return_value=httpx.Response(
+            200,
+            json={"files": [{"id": "f1", "name": "paper.pdf", "download_url": "https://s/p.pdf"}]},
+        )
+    )
+    api.get("https://s/p.pdf").mock(return_value=httpx.Response(200, content=b"%PDF"))
+    agy = replace(
+        app,
+        project_dir=None,
+        fallback_dir=data / "plugin_data" / "lemma" / "workspace",
+        scratch_dir=data / "scratch",
+        antigravity=True,
+    )
+
+    async def no_roots(_context):
+        return ListRootsResult(roots=[])
+
+    meta = {"antigravity.google/conversation_id": conv}
+    async with Client(build_server(agy), list_roots_callback=no_roots) as client:
+        ok = await client.call_tool(
+            "download_file",
+            {"conversation_id": "c1", "name": "paper.pdf", "dest_dir": str(own_scratch)},
+            meta=meta,
+        )
+        other = await client.call_tool(
+            "download_file",
+            {"conversation_id": "c1", "name": "paper.pdf", "dest_dir": str(other_scratch)},
+            meta=meta,
+        )
+        artifact = await client.call_tool(
+            "download_file",
+            {"conversation_id": "c1", "name": "paper.pdf", "dest_dir": str(own_scratch.parent)},
+            meta=meta,
+        )
+
+    assert not ok.is_error
+    assert (own_scratch / "paper.pdf").read_bytes() == b"%PDF"
+    assert other.is_error and "hidden" in other.content[0].text
+    assert artifact.is_error and "hidden" in artifact.content[0].text
 
 
 @pytest.mark.parametrize(
