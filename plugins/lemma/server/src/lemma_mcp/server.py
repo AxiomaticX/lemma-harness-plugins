@@ -520,14 +520,19 @@ class App:
 
     def _project(self, workspace: tuple[Path, ...]) -> tuple[Path, ...]:
         """The project folders: CLAUDE_PROJECT_DIR, or, only when the client reports no
-        workspace, the fallback and Antigravity's scratch folder, where the app's agent works
+        workspace, the fallback and Antigravity's scratch folders, where the app's agent works
         when no folder is open."""
         if self.project_dir is not None:
             return (self.project_dir,)
         if workspace or self.fallback_dir is None:
             return ()
         self.fallback_dir.mkdir(parents=True, exist_ok=True)
-        scratch = () if self.scratch_dir is None else (self.scratch_dir,)
+        # brain/ is each conversation's scratch. Dot-directories inside it stay hidden.
+        scratch = (
+            ()
+            if self.scratch_dir is None
+            else (self.scratch_dir, self.scratch_dir.parent / "brain")
+        )
         return (self.fallback_dir, *scratch)
 
     def remember_allowed_dir(self, folder: Path) -> None:

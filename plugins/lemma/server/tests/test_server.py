@@ -701,7 +701,15 @@ def test_antigravity_scratch_counts_only_when_the_client_reports_no_workspace(
     made = scratch / "demo" / "data.csv"
 
     assert unrooted.locate(str(made), ()) == (made.resolve(), True)
-    for raw, reported in [(made, (workspace,)), (scratch / "demo" / ".env", ())]:
+    conversation = data / "brain" / "a09cf3fb-a500-4a69-975b-4fd7fdeb59a9" / "scratch" / "paper.pdf"
+    assert unrooted.locate(str(conversation), ()) == (conversation.resolve(), True)
+    for raw, reported in [
+        (made, (workspace,)),
+        (scratch / "demo" / ".env", ()),
+        (conversation, (workspace,)),
+        (conversation.parent.parent / ".system_generated" / "secret", ()),
+        (conversation.parent / ".env", ()),
+    ]:
         with pytest.raises(ToolError, match="hidden"):
             unrooted.locate(str(raw), reported)
 
