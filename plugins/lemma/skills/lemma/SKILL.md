@@ -103,6 +103,10 @@ A run in plan mode ends with a draft plan, not the work. After it:
    Answering puts an approved plan back to draft, so approve it again before running it.
 3. `run_plan` runs it: `all` runs every task until one needs the user, `next` just the next one.
 4. When a task finishes and waits for review, `review_task` approves, disapproves or waives it.
+5. A task whose status is `failed` did not pass its checks and is not waiting for review. Tell
+   the user what fell short and let them choose: `accept_task_result` accepts the result as it is
+   with their reason (no run is started), `reopen_task` followed by `run_plan` runs it again, and
+   `edit_plan` changes the task.
 
 The user can change the plan at any point, and each change is theirs to decide:
 
@@ -119,7 +123,7 @@ Do not call `send_message` on a session that has a plan — sending a plain mess
 "retry") or attaching files can wipe the plan and its revision history, and rebuilding a plan
 loses its answers and task reviews. Use `edit_plan` to change tasks, `reopen_task` followed by
 `run_plan` to retry a failed or timed-out task, `answer_plan` to answer or approve, and
-`review_task` to decide a review. If the user still asks to send a chat message or upload files
+`review_task` to decide a review, and `accept_task_result` to accept a failed task's result. If the user still asks to send a chat message or upload files
 to a session with a plan, back up the plan with `get_plan` (`output_file`) first and confirm with
 them.
 

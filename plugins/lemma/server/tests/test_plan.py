@@ -77,6 +77,11 @@ async def test_an_edit_goes_in_on_the_revision_it_was_made_from(client: LemmaCli
         ),
         (lambda c: plan.reopen_task(c, "c1", "t1"), "/tasks/t1/reset", {}),
         (
+            lambda c: plan.accept(c, "c1", "t1", "close enough"),
+            "/tasks/t1/accept",
+            {"reason": "close enough"},
+        ),
+        (
             lambda c: plan.set_task_checks(c, "c1", "t1", False),
             "/tasks/t1/validation",
             {"disabled": True},

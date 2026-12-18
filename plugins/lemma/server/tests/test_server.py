@@ -384,6 +384,36 @@ async def test_a_plan_answer_that_fails_says_which_were_saved(app: App, api):
         )
 
 
+async def test_a_failed_task_is_accepted_with_the_users_reason(app: App, api):
+    api.get("https://api.test/conversations/c1/plan").mock(
+        return_value=httpx.Response(200, json={"revision": 4})
+    )
+    route = api.post("https://api.test/conversations/c1/plan/tasks/t6/accept").mock(
+        return_value=httpx.Response(200, json={"revision": 4, "status": "executing"})
+    )
+
+    await build_server(app).call_tool(
+        "accept_task_result",
+        {"conversation_id": "c1", "task_id": "t6", "reason": "Good enough for a draft."},
+    )
+
+    assert json.loads(route.calls.last.request.content) == {
+        "reason": "Good enough for a draft.",
+        "revision": 4,
+    }
+
+
+async def test_accepting_a_failed_task_needs_a_reason(app: App, api):
+    route = api.post("https://api.test/conversations/c1/plan/tasks/t6/accept")
+
+    with pytest.raises(ToolError):
+        await build_server(app).call_tool(
+            "accept_task_result", {"conversation_id": "c1", "task_id": "t6", "reason": ""}
+        )
+
+    assert not route.called
+
+
 async def test_the_files_list_marks_the_notebooks(app: App, api):
     api.get("https://api.test/conversations/c1").mock(
         return_value=httpx.Response(
