@@ -720,6 +720,23 @@ def test_antigravity_scratch_counts_only_when_the_client_reports_no_workspace(
             unrooted.locate(str(raw), reported, caller=caller)
 
 
+@pytest.mark.parametrize("linked_path", ["brain", "brain/current", "brain/current/scratch"])
+def test_antigravity_does_not_add_a_symlinked_conversation_scratch_root(
+    app: App, tmp_path: Path, linked_path: str
+):
+    data = tmp_path / ".gemini" / "antigravity"
+    fallback = data / "plugin_data" / "lemma" / "workspace"
+    global_scratch = data / "scratch"
+    agy = replace(app, project_dir=None, fallback_dir=fallback, scratch_dir=global_scratch)
+    redirected = data / linked_path
+    redirected.parent.mkdir(parents=True)
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    redirected.symlink_to(other_dir, target_is_directory=True)
+
+    assert agy._project((), caller="current") == (fallback, global_scratch)
+
+
 async def test_download_file_allows_only_the_calling_antigravity_conversations_scratch(
     app: App, api, tmp_path: Path
 ):

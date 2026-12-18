@@ -531,7 +531,14 @@ class App:
         if self.scratch_dir is not None:
             roots.append(self.scratch_dir)
             if caller and unwaited.SAFE_ID.fullmatch(caller):
-                roots.append(self.scratch_dir.parent / "brain" / caller / "scratch")
+                data_root = self.scratch_dir.parent.expanduser().resolve()
+                scratch = data_root / "brain" / caller / "scratch"
+                # A symlink must not grant access to its target.
+                try:
+                    if scratch.resolve() == scratch:
+                        roots.append(scratch)
+                except (OSError, RuntimeError):
+                    pass
         return tuple(roots)
 
     def remember_allowed_dir(self, folder: Path) -> None:
