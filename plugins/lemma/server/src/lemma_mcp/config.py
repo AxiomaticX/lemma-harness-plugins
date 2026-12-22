@@ -24,8 +24,10 @@ ENVIRONMENTS_FILE = Path(__file__).with_name("environments.json")
 ENVIRONMENT_FILENAME = "environment.json"
 ENVIRONMENTS_DIRNAME = "environments"
 DISCOVERY_PATH = "/.well-known/lemma-plugin.json"
-# LEMMA_ENV reaches the MCP server; Claude Code hands its hooks the plugin option instead.
-ENVIRONMENT_VARS = ("LEMMA_ENV", "CLAUDE_PLUGIN_OPTION_ENVIRONMENT")
+# Claude Code hands its hooks the plugin option and its MCP server the same value as LEMMA_ENV.
+# The option is read first, so a LEMMA_ENV left in the shell, which only the hooks would see,
+# cannot send them to a different Lemma than the server. Antigravity sets LEMMA_ENV alone.
+ENVIRONMENT_VARS = ("CLAUDE_PLUGIN_OPTION_ENVIRONMENT", "LEMMA_ENV")
 DISCOVERY_TIMEOUT_SECONDS = 10
 HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
 
@@ -121,19 +123,27 @@ def named_environment(typed: str) -> Target | None:
     text = typed.strip()
     if not text:
         return PRODUCTION
-    by_name = find_choice(ENVIRONMENTS, text)
-    if by_name is not None:
-        return by_name
-    address = text.rstrip("/").lower()
+    if "://" not in text and "." not in text:
+        return find_choice(ENVIRONMENTS, text)
+    try:
+        address = environment_address(text)
+    except LemmaError:
+        return None
     return next((t for t in ENVIRONMENTS.values() if t.web_url == address), None)
 
 
 def environment_address(typed: str) -> str:
-    """The https address of an environment the user typed that is not built in."""
+    """The https address the user typed, in one spelling: lower case, no default port, no
+    trailing slash. Its host has a dot, which no built-in name has, so an environment found by
+    address can never take the name, sign-in or folder of a built-in one."""
     text = typed.strip()
     if "://" not in text and "." not in text:
         raise LemmaError(f"There is no Lemma environment named '{text}'. {_choices()}")
     host, port = _https_host(text if "://" in text else f"https://{text}", "The Lemma environment")
+    if "." not in host:
+        raise LemmaError(
+            f"The Lemma environment must be a full host name, such as lemma.example.com: {text}"
+        )
     return f"https://{host}" if port is None else f"https://{host}:{port}"
 
 

@@ -79,7 +79,17 @@ def unreachable(_address: str):
     raise httpx.ConnectError("no route")
 
 
-@pytest.mark.parametrize("typed", ["", "production", " Production ", "https://lemma.axiomatic.ai/"])
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "",
+        "production",
+        " Production ",
+        "https://lemma.axiomatic.ai/",
+        "https://LEMMA.axiomatic.ai:443",
+        "lemma.axiomatic.ai",
+    ],
+)
 def test_production_is_the_default_and_is_never_looked_up(typed, tmp_path):
     assert resolve_target(typed, base=tmp_path, fetch=never) is PRODUCTION
     assert state_dir(PRODUCTION, tmp_path) == tmp_path
@@ -90,7 +100,16 @@ def test_the_environment_comes_from_the_server_setting_or_the_hook_option(monkey
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_ENVIRONMENT", ADDRESS)
     assert resolve_target(base=tmp_path, fetch=lambda _a: DESCRIBED).web_url == ADDRESS
 
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_ENVIRONMENT")
     monkeypatch.setenv("LEMMA_ENV", "production")
+    assert resolve_target(base=tmp_path, fetch=never) is PRODUCTION
+
+
+def test_a_lemma_env_left_in_the_shell_cannot_send_the_hook_to_another_lemma(monkeypatch, tmp_path):
+    # Claude Code gives the server LEMMA_ENV from the option, but a hook inherits the shell's.
+    monkeypatch.setenv("LEMMA_ENV", ADDRESS)
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_ENVIRONMENT", "production")
+
     assert resolve_target(base=tmp_path, fetch=never) is PRODUCTION
 
 
@@ -175,6 +194,9 @@ def test_an_environment_that_describes_itself_badly_is_refused(described, tmp_pa
         "https://../etc",
         "demo environment",
         "stagin",
+        "https://production",
+        "https://staging",
+        "https://localhost:8443",
     ],
 )
 def test_an_address_that_is_not_a_plain_https_host_is_refused(typed):
@@ -255,3 +277,15 @@ def test_an_environment_listed_with_placeholder_values_says_it_is_not_set_up(mon
     with pytest.raises(LemmaError, match="'demo' is not set up") as refused:
         resolve_target("demo", base=tmp_path, fetch=never)
     assert "production, staging, or" in str(refused.value)
+
+
+@pytest.mark.parametrize("typed", ["https://production", "https://staging", "stag.ing"])
+def test_an_address_can_never_pass_for_a_built_in_environment(typed, monkeypatch, tmp_path):
+    monkeypatch.setitem(config.ENVIRONMENTS, "staging", STAGING)
+    try:
+        found = resolve_target(typed, base=tmp_path, fetch=lambda _a: DESCRIBED)
+    except LemmaError:
+        return
+    homes = {state_dir(t, tmp_path) for t in (PRODUCTION, STAGING, found)}
+    assert len(homes) == 3
+    assert found.account not in (PRODUCTION.account, STAGING.account)
