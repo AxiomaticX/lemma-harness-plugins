@@ -14,10 +14,10 @@
     "web_url": "https://platform.staging.axiomatic-ai.com"
   },
   "demo": {
-    "domain": "<demo Auth0 domain>",
-    "client_id": "<demo Auth0 client id of the Native application for the plugin>",
-    "audience": "<demo Auth0 API identifier>",
-    "api_url": "<demo Lemma API address, https://...>",
-    "web_url": "<demo Lemma web address, https://...>"
+    "domain": "ax-demo.us.auth0.com",
+    "client_id": "n6Murpm5BZyDSD3Xk0lhxW2MBJg81gKx",
+    "audience": "https://api.demo.axiomatic-ai.com",
+    "api_url": "https://api.demo.axiomatic-ai.com",
+    "web_url": "https://demo.axiomatic-ai.com"
   }
 }

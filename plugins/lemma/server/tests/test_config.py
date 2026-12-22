@@ -234,9 +234,10 @@ def test_an_environment_in_the_built_in_list_is_chosen_by_name_and_never_looked_
 
 
 def test_a_name_that_is_not_built_in_lists_the_ones_that_are(monkeypatch, tmp_path):
-    monkeypatch.setitem(config.ENVIRONMENTS, "staging", STAGING)
+    listed = {"production": PRODUCTION, "staging": STAGING}
+    monkeypatch.setattr(config, "ENVIRONMENTS", listed)
 
-    with pytest.raises(LemmaError, match="production, staging,? or"):
+    with pytest.raises(LemmaError, match="one of production, staging, or"):
         resolve_target("stagin", base=tmp_path, fetch=never)
 
 
@@ -271,8 +272,8 @@ def test_the_environments_file_ships_with_the_server():
 
 def test_an_environment_listed_with_placeholder_values_says_it_is_not_set_up(monkeypatch, tmp_path):
     unfinished = Target(**{**vars(STAGING), "name": "demo", "client_id": "<demo client id>"})
-    monkeypatch.setitem(config.ENVIRONMENTS, "demo", unfinished)
-    monkeypatch.setitem(config.ENVIRONMENTS, "staging", STAGING)
+    listed = {"production": PRODUCTION, "staging": STAGING, "demo": unfinished}
+    monkeypatch.setattr(config, "ENVIRONMENTS", listed)
 
     with pytest.raises(LemmaError, match="'demo' is not set up") as refused:
         resolve_target("demo", base=tmp_path, fetch=never)
