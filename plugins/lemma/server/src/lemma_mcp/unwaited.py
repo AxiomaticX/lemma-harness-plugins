@@ -8,9 +8,9 @@ import re
 import sys
 from pathlib import Path
 
-from .config import ENVIRONMENTS_DIRNAME, Target, data_dir, resolve_target, state_dir
-from .errors import LemmaError
+from .config import ENVIRONMENTS_DIRNAME, Target, data_dir, state_dir, write_json_atomic
 
+SERVER_FILENAME = "server.json"
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 CALLER_META_KEY = "antigravity.google/conversation_id"
 
@@ -104,23 +104,22 @@ def decide(event: dict, *roots: Path) -> dict[str, str]:
     return {"decision": "continue", "reason": stop_reason(runs)}
 
 
-def _no_lookup(address: str) -> None:
-    raise LemmaError(f"{address} is not remembered")
+def mark_serving(root: Path, serving: bool) -> None:
+    """Record, as Antigravity's server starts, whether it has its tools. The hook reads this
+    rather than the saved environment, which may have changed since the server started."""
+    write_json_atomic(root / SERVER_FILENAME, {"serving": serving})
 
 
-def serving() -> bool:
-    """Whether Antigravity's server has its tools, so a wait can be asked for. It resolves the
-    environment as the server did at start, from the same variables and saved choice; an address
-    the server reached is remembered, so nothing is looked up here."""
+def is_serving(root: Path) -> bool:
+    """Whether the server last started had its tools; yes when it left no record."""
     try:
-        resolve_target(refresh=False, saved=True, fetch=_no_lookup)
-    except LemmaError:
-        return False
-    return True
+        return json.loads((root / SERVER_FILENAME).read_text()).get("serving") is not False
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def main() -> None:
     event = json.load(sys.stdin)
     # A server that could not set up its environment has no wait_for_result to ask for.
-    answer = decide(event, *every_directory()) if serving() else {}
+    answer = decide(event, *every_directory()) if is_serving(base()) else {}
     print(json.dumps(answer), flush=True)

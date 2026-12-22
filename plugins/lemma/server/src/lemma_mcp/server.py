@@ -1554,11 +1554,23 @@ def unavailable_server(why: str, *, antigravity: bool = False) -> MCPServer:
     return server
 
 
-def main() -> None:
+def start() -> MCPServer:
+    """The server for the environment chosen, or the one that says why it is unavailable. Under
+    Antigravity it records which, for the Stop hook."""
+    antigravity = _is_antigravity()
     try:
-        app = App.from_env()
+        server = build_server(App.from_env())
     except LemmaError as e:
         print(e, file=sys.stderr)
-        unavailable_server(str(e), antigravity=_is_antigravity()).run()
-        return
-    build_server(app).run()
+        server = unavailable_server(str(e), antigravity=antigravity)
+        serving = False
+    else:
+        serving = True
+    if antigravity:
+        with contextlib.suppress(OSError):
+            unwaited.mark_serving(unwaited.base(), serving)
+    return server
+
+
+def main() -> None:
+    start().run()

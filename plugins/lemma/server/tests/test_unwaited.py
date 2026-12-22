@@ -12,7 +12,7 @@ from lemma_mcp import unwaited
 from lemma_mcp.client import LemmaClient
 from lemma_mcp.client.runs import RunResult
 from lemma_mcp.errors import NotFoundError
-from lemma_mcp.server import App, build_server
+from lemma_mcp.server import App, build_server, start
 
 PLUGIN = Path(__file__).parents[2]
 CALLER = {unwaited.CALLER_META_KEY: "agy-1"}
@@ -184,20 +184,38 @@ def _run_hook(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) ->
     return json.loads(capsys.readouterr().out)
 
 
-@pytest.mark.parametrize("saved", ["demo", "https://lemma.unreachable.example"])
-def test_the_stop_hook_asks_for_a_wait_only_when_the_server_has_its_tools(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, tmp_path: Path, saved: str
+@pytest.mark.parametrize(
+    ("saved", "asks"), [("demo", True), ("https://lemma.unreachable.example", False)]
+)
+async def test_the_stop_hook_asks_for_a_wait_only_when_the_running_server_has_its_tools(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    tmp_path: Path,
+    api,
+    saved: str,
+    asks: bool,
 ):
     for name in ("LEMMA_ENV", "CLAUDE_PLUGIN_OPTION_ENVIRONMENT", "PLUGIN_DATA"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LEMMA_HARNESS", "antigravity")
+    api.get(f"{saved}/.well-known/lemma-plugin.json").mock(return_value=httpx.Response(404))
     (tmp_path / "antigravity.json").write_text(json.dumps({"environment": saved}))
     unwaited.record(tmp_path / "unwaited", "agy-1", "c1", "r1")
+    tools = {tool.name for tool in await start().list_tools()}
+    assert ("wait_for_result" in tools) is asks
 
+    # What is saved after the server started does not change what it serves.
+    (tmp_path / "antigravity.json").write_text(json.dumps({"environment": "demo"}))
     answer = _run_hook(monkeypatch, capsys)
 
-    # demo is built in; an address never reached cannot have given the server its tools.
-    if saved == "demo":
-        assert answer["decision"] == "continue"
-    else:
-        assert answer == {}
+    assert answer.get("decision") == ("continue" if asks else None)
+
+
+def test_the_stop_hook_asks_for_waits_when_no_server_left_a_record(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, tmp_path: Path
+):
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    unwaited.record(tmp_path / "unwaited", "agy-1", "c1", "r1")
+
+    assert _run_hook(monkeypatch, capsys)["decision"] == "continue"
