@@ -10,6 +10,7 @@ from mcp import Client
 from lemma_mcp import unwaited
 from lemma_mcp.client import LemmaClient
 from lemma_mcp.client.runs import RunResult
+from lemma_mcp.errors import NotFoundError
 from lemma_mcp.server import App, build_server
 
 PLUGIN = Path(__file__).parents[2]
@@ -136,3 +137,40 @@ def test_the_antigravity_stop_hook_runs_the_unwaited_check():
     (handler,) = hooks["lemma-unwaited-runs"]["Stop"]
     assert handler["command"].split()[-1] in scripts["scripts"]
     assert scripts["scripts"]["lemma-unwaited"] == "lemma_mcp.unwaited:main"
+
+
+def test_the_stop_hook_finds_runs_in_whichever_environment_recorded_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    # The server started in demo; production has since been saved, but the hook still sees it.
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    unwaited.record(tmp_path / "environments" / "demo" / "unwaited", "agy-1", "c1", "r1")
+    unwaited.record(tmp_path / "unwaited", "agy-1", "c2", "r2")
+
+    decided = unwaited.decide(
+        {"conversationId": "agy-1", "continuationActive": False}, *unwaited.every_directory()
+    )
+
+    assert "conversation_id c1, run_id r1" in decided["reason"]
+    assert "conversation_id c2, run_id r2" in decided["reason"]
+
+
+async def test_waiting_forgets_a_run_recorded_in_another_environment(
+    app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    other = tmp_path / "environments" / "demo" / "unwaited"
+    unwaited.record(other, "agy-1", "c9", "r9")
+
+    async def unknown_here(*_args):
+        raise NotFoundError("run r9 is not in this environment")
+
+    monkeypatch.setattr("lemma_mcp.server.runs.wait_window", unknown_here)
+    here = replace(app, unwaited_base=tmp_path)
+
+    async with Client(build_server(here)) as client:
+        result = await client.call_tool(
+            "wait_for_result", {"conversation_id": "c9", "run_id": "r9"}, meta=CALLER
+        )
+
+    assert result.is_error
+    assert unwaited.pending(other, "agy-1") == []

@@ -42,20 +42,24 @@ To update Lemma, run the install command you used again, then restart Antigravit
 
 Most people use Lemma at `lemma.axiomatic.ai`, which is the `production` environment and the
 default, and can skip this. If Axiomatic gave you another Lemma, such as a staging, demo or
-organization one, set `LEMMA_ENV` to the name Axiomatic gave you, or to that Lemma's web address,
-in the environment that starts Antigravity:
+organization one, ask Antigravity to set Lemma's environment to the name Axiomatic gave you, or
+to that Lemma's web address:
 
-```bash
-export LEMMA_ENV=staging
+```text
+Set Lemma's environment to staging
 ```
 
-```bash
-export LEMMA_ENV=https://lemma.example.com
+```text
+Set Lemma's environment to https://lemma.example.com
 ```
 
-Then restart Antigravity and ask it to sign in to Lemma. Its reply names the environment you are
-signed in to. To return to `lemma.axiomatic.ai`, unset `LEMMA_ENV` or set it to `production`, and
-restart Antigravity.
+Then quit Antigravity and open it again, however you open it, and ask it to sign in to Lemma. Its
+reply names the environment you are signed in to. To return to `lemma.axiomatic.ai`, set the
+environment to `production` the same way.
+
+The choice is saved in `~/.lemma-mcp/antigravity.json` and kept when the plugin updates. It applies
+to Antigravity only; Claude Code has its own **Environment** setting. If `LEMMA_ENV` is set in the
+environment that starts Antigravity, it wins over the saved choice.
 
 A name is one the plugin already knows. A web address is for a Lemma it does not know by name:
 that Lemma describes itself to the plugin at `<address>/.well-known/lemma-plugin.json`, and the
@@ -64,7 +68,7 @@ address must start with `https://`.
 Each environment has its own sign-in, settings and approved folders on this machine, so going
 back to one you used before needs no new sign-in. If the plugin does not know the environment
 you set, Antigravity says so and Lemma's tools stay unavailable until you fix the setting; it never
-falls back to production.
+falls back to production. You can still ask Antigravity to change the environment then.
 
 ## Sign in
 
@@ -131,6 +135,7 @@ when the plugin updates. Ask Antigravity to show Lemma's settings to see the cur
 | Default model | Lemma's default | The model a new session uses when you don't name one. Lemma's default is the model Lemma would use in the browser. The other values are Anthropic Pro Fast, Anthropic Pro, Anthropic Normal, Google Pro, Google Normal, Open-weight Pro, and Open-weight Normal. |
 | Default machine | Lemma's default | The machine a new session runs on when you don't name one. Lemma's default is the machine Lemma would use in the browser. The other values are Standard, Enhanced, High performance, Max, and GPU. Larger machines cost more. The machine cannot change once a session has started. |
 | Tool output cap | 40000 | The most characters the tools that read sessions, plans and results return to Antigravity. A longer result is cut, and Antigravity can save the whole of it to a file instead. |
+| Environment | production | Which Lemma the plugin uses. Unlike the others, it applies once you quit Antigravity and open it again. See "Choose an environment" under Install. |
 
 To fix a setting for every start instead, set `LEMMA_OPEN_BROWSER`, `LEMMA_DEFAULT_MODEL`,
 `LEMMA_DEFAULT_MACHINE` or `LEMMA_MAX_TOOL_OUTPUT_CHARS` in the environment that starts
@@ -147,7 +152,8 @@ costs.
   you had added them in the browser. Antigravity uploads only the files you name.
 - The sign-in is stored in your operating system's keychain under `axiomatic-lemma`. Signing
   out removes it.
-- Your settings are saved in `~/.lemma-mcp/config.json`, readable only by you.
+- Your settings are saved in `~/.lemma-mcp/config.json`, and your environment in
+  `~/.lemma-mcp/antigravity.json`, readable only by you.
 
 ## Which local files Lemma can reach
 

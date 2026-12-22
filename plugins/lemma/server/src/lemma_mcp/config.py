@@ -20,6 +20,9 @@ import httpx
 from .errors import LemmaError
 
 CONFIG_FILENAME = "config.json"
+# Antigravity has no plugin options, so the environment its user chose is saved here, in the data
+# folder rather than any one environment's, since it says which environment's folder to use.
+ANTIGRAVITY_FILENAME = "antigravity.json"
 ENVIRONMENTS_FILE = Path(__file__).with_name("environments.json")
 ENVIRONMENT_FILENAME = "environment.json"
 ENVIRONMENTS_DIRNAME = "environments"
@@ -85,14 +88,37 @@ def state_dir(target: Target, base: Path | None = None) -> Path:
     return root if target.name == PRODUCTION_NAME else root / ENVIRONMENTS_DIRNAME / target.name
 
 
-def chosen_environment() -> str:
-    """What the user set as the environment, or "" for none."""
+def environment_override() -> str:
+    """The environment set by an environment variable or plugin option, or "" for none."""
     for name in ENVIRONMENT_VARS:
         value = os.environ.get(name, "").strip()
         # An option the harness did not fill in arrives as its own placeholder.
         if value and not value.startswith("${"):
             return value
     return ""
+
+
+def saved_environment(base: Path | None = None) -> str:
+    """The environment saved with Antigravity's configure tool, or "" for none."""
+    path = (base if base is not None else data_dir()) / ANTIGRAVITY_FILENAME
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("environment", "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def save_environment(typed: str, base: Path | None = None) -> None:
+    """Save the environment Antigravity starts in, "" meaning production."""
+    root = base if base is not None else data_dir()
+    write_json_atomic(root / ANTIGRAVITY_FILENAME, {"environment": typed.strip()})
+
+
+def chosen_environment(*, saved: bool = False, base: Path | None = None) -> str:
+    """What the user set as the environment, or "" for none. An environment variable or plugin
+    option wins; ``saved`` falls back on Antigravity's saved choice, which only Antigravity's
+    server and hook read, so a choice made there never moves Claude Code."""
+    return environment_override() or (saved_environment(base) if saved else "")
 
 
 def _https_host(url: str, what: str) -> tuple[str, int | None]:
@@ -190,11 +216,12 @@ def resolve_target(
     base: Path | None = None,
     fetch: Any = fetch_environment,
     refresh: bool = True,
+    saved: bool = False,
 ) -> Target:
     """The environment the user chose: one built in, by name, or one read from its own address
     and remembered, so it still works when that address cannot be reached. ``refresh=False``
-    uses what is remembered without asking again."""
-    chosen = chosen_environment() if typed is None else typed
+    uses what is remembered without asking again; ``saved`` is as for ``chosen_environment``."""
+    chosen = chosen_environment(saved=saved, base=base) if typed is None else typed
     built_in = named_environment(chosen)
     if built_in is not None:
         if not built_in.ready:

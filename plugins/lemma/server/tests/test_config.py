@@ -11,11 +11,14 @@ from lemma_mcp.auth import TokenStore
 from lemma_mcp.config import (
     PRODUCTION,
     Target,
+    chosen_environment,
     data_dir,
     environment_address,
     load_settings,
     resolve_target,
+    save_environment,
     save_settings,
+    saved_environment,
     state_dir,
 )
 from lemma_mcp.errors import LemmaError
@@ -290,3 +293,24 @@ def test_an_address_can_never_pass_for_a_built_in_environment(typed, monkeypatch
     homes = {state_dir(t, tmp_path) for t in (PRODUCTION, STAGING, found)}
     assert len(homes) == 3
     assert found.account not in (PRODUCTION.account, STAGING.account)
+
+
+def test_the_saved_environment_is_read_only_when_asked_and_a_variable_wins(monkeypatch, tmp_path):
+    monkeypatch.delenv("LEMMA_ENV", raising=False)
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_ENVIRONMENT", raising=False)
+    save_environment("demo", base=tmp_path)
+
+    assert chosen_environment(base=tmp_path) == ""
+    assert chosen_environment(saved=True, base=tmp_path) == "demo"
+    assert resolve_target(base=tmp_path, fetch=never, saved=True).name == "demo"
+    assert resolve_target(base=tmp_path, fetch=never) is PRODUCTION
+
+    monkeypatch.setenv("LEMMA_ENV", "staging")
+    assert resolve_target(base=tmp_path, fetch=never, saved=True).name == "staging"
+
+
+@pytest.mark.parametrize("content", [None, "", "not json", "[]", '{"environment": 3}'])
+def test_a_missing_or_unreadable_saved_environment_means_none(tmp_path, content):
+    if content is not None:
+        (tmp_path / "antigravity.json").write_text(content)
+    assert saved_environment(tmp_path) == ""
