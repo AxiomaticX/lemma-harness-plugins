@@ -1544,6 +1544,20 @@ def unavailable_server(why: str, *, antigravity: bool = False) -> MCPServer:
 
     if antigravity:
 
+        @server.tool(annotations=READ_ONLY)
+        async def wait_for_result(
+            conversation_id: Id,
+            run_id: Id,
+            timeout_s: int | None = None,
+            wake_after_minutes: int = WAKE_AFTER_MINUTES,
+            caller: Caller = None,
+        ) -> dict[str, Any]:
+            """Lemma is not available: this forgets the run, which Antigravity's Stop hook asks
+            for, and says why."""
+            if caller:
+                _best_effort(unwaited.clear_everywhere, unwaited.base(), caller, run_id)
+            raise ToolError(why)
+
         @server.tool(description=CONFIGURE_ENVIRONMENT, annotations=CONFIGURE_ANNOTATIONS)
         async def configure(environment: str) -> str:
             try:
@@ -1555,21 +1569,12 @@ def unavailable_server(why: str, *, antigravity: bool = False) -> MCPServer:
 
 
 def start() -> MCPServer:
-    """The server for the environment chosen, or the one that says why it is unavailable. Under
-    Antigravity it records which, for the Stop hook."""
-    antigravity = _is_antigravity()
+    """The server for the environment chosen, or the one that says why it is unavailable."""
     try:
-        server = build_server(App.from_env())
+        return build_server(App.from_env())
     except LemmaError as e:
         print(e, file=sys.stderr)
-        server = unavailable_server(str(e), antigravity=antigravity)
-        serving = False
-    else:
-        serving = True
-    if antigravity:
-        with contextlib.suppress(OSError):
-            unwaited.mark_serving(unwaited.base(), serving)
-    return server
+        return unavailable_server(str(e), antigravity=_is_antigravity())
 
 
 def main() -> None:

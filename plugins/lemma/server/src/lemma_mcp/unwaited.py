@@ -8,9 +8,8 @@ import re
 import sys
 from pathlib import Path
 
-from .config import ENVIRONMENTS_DIRNAME, Target, data_dir, state_dir, write_json_atomic
+from .config import ENVIRONMENTS_DIRNAME, Target, data_dir, state_dir
 
-SERVER_FILENAME = "server.json"
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 CALLER_META_KEY = "antigravity.google/conversation_id"
 
@@ -104,22 +103,8 @@ def decide(event: dict, *roots: Path) -> dict[str, str]:
     return {"decision": "continue", "reason": stop_reason(runs)}
 
 
-def mark_serving(root: Path, serving: bool) -> None:
-    """Record, as Antigravity's server starts, whether it has its tools. The hook reads this
-    rather than the saved environment, which may have changed since the server started."""
-    write_json_atomic(root / SERVER_FILENAME, {"serving": serving})
-
-
-def is_serving(root: Path) -> bool:
-    """Whether the server last started had its tools; yes when it left no record."""
-    try:
-        return json.loads((root / SERVER_FILENAME).read_text()).get("serving") is not False
-    except (OSError, ValueError, AttributeError):
-        return True
-
-
 def main() -> None:
+    # Every Antigravity server, the unavailable one too, answers wait_for_result and forgets the
+    # run it is asked about, so whichever server is behind this conversation, asking is safe.
     event = json.load(sys.stdin)
-    # A server that could not set up its environment has no wait_for_result to ask for.
-    answer = decide(event, *every_directory()) if is_serving(base()) else {}
-    print(json.dumps(answer), flush=True)
+    print(json.dumps(decide(event, *every_directory())), flush=True)

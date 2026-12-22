@@ -184,38 +184,24 @@ def _run_hook(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) ->
     return json.loads(capsys.readouterr().out)
 
 
-@pytest.mark.parametrize(
-    ("saved", "asks"), [("demo", True), ("https://lemma.unreachable.example", False)]
-)
-async def test_the_stop_hook_asks_for_a_wait_only_when_the_running_server_has_its_tools(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture,
-    tmp_path: Path,
-    api,
-    saved: str,
-    asks: bool,
+async def test_an_unavailable_server_answers_the_wait_the_hook_asks_for_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, tmp_path: Path, api
 ):
+    # A run from before the restart, which the server now running cannot reach.
     for name in ("LEMMA_ENV", "CLAUDE_PLUGIN_OPTION_ENVIRONMENT", "PLUGIN_DATA"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("LEMMA_HARNESS", "antigravity")
-    api.get(f"{saved}/.well-known/lemma-plugin.json").mock(return_value=httpx.Response(404))
-    (tmp_path / "antigravity.json").write_text(json.dumps({"environment": saved}))
-    unwaited.record(tmp_path / "unwaited", "agy-1", "c1", "r1")
-    tools = {tool.name for tool in await start().list_tools()}
-    assert ("wait_for_result" in tools) is asks
-
-    # What is saved after the server started does not change what it serves.
-    (tmp_path / "antigravity.json").write_text(json.dumps({"environment": "demo"}))
-    answer = _run_hook(monkeypatch, capsys)
-
-    assert answer.get("decision") == ("continue" if asks else None)
-
-
-def test_the_stop_hook_asks_for_waits_when_no_server_left_a_record(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, tmp_path: Path
-):
-    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
-    unwaited.record(tmp_path / "unwaited", "agy-1", "c1", "r1")
-
+    address = "https://lemma.unreachable.example"
+    api.get(f"{address}/.well-known/lemma-plugin.json").mock(return_value=httpx.Response(404))
+    (tmp_path / "antigravity.json").write_text(json.dumps({"environment": address}))
+    unwaited.record(tmp_path / "environments" / "demo" / "unwaited", "agy-1", "c1", "r1")
     assert _run_hook(monkeypatch, capsys)["decision"] == "continue"
+
+    async with Client(start()) as client:
+        waited = await client.call_tool(
+            "wait_for_result", {"conversation_id": "c1", "run_id": "r1"}, meta=CALLER
+        )
+
+    assert waited.is_error and address in waited.content[0].text
+    assert _run_hook(monkeypatch, capsys) == {}
