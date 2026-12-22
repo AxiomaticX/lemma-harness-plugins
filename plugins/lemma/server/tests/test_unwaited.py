@@ -1,3 +1,4 @@
+import io
 import json
 import tomllib
 from dataclasses import replace
@@ -174,3 +175,29 @@ async def test_waiting_forgets_a_run_recorded_in_another_environment(
 
     assert result.is_error
     assert unwaited.pending(other, "agy-1") == []
+
+
+def _run_hook(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> dict:
+    event = {"conversationId": "agy-1", "continuationActive": False}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    unwaited.main()
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("saved", ["demo", "https://lemma.unreachable.example"])
+def test_the_stop_hook_asks_for_a_wait_only_when_the_server_has_its_tools(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, tmp_path: Path, saved: str
+):
+    for name in ("LEMMA_ENV", "CLAUDE_PLUGIN_OPTION_ENVIRONMENT", "PLUGIN_DATA"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    (tmp_path / "antigravity.json").write_text(json.dumps({"environment": saved}))
+    unwaited.record(tmp_path / "unwaited", "agy-1", "c1", "r1")
+
+    answer = _run_hook(monkeypatch, capsys)
+
+    # demo is built in; an address never reached cannot have given the server its tools.
+    if saved == "demo":
+        assert answer["decision"] == "continue"
+    else:
+        assert answer == {}
