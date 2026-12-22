@@ -38,6 +38,34 @@ If Lemma's tools don't appear after installing, restart Antigravity.
 
 To update Lemma, run the install command you used again, then restart Antigravity.
 
+### Choose an environment
+
+Most people use Lemma at `lemma.axiomatic.ai`, which is the `production` environment and the
+default, and can skip this. If Axiomatic gave you another Lemma, such as a staging, demo or
+organization one, set `LEMMA_ENV` to the name Axiomatic gave you, or to that Lemma's web address,
+in the environment that starts Antigravity:
+
+```bash
+export LEMMA_ENV=staging
+```
+
+```bash
+export LEMMA_ENV=https://lemma.example.com
+```
+
+Then restart Antigravity and ask it to sign in to Lemma. Its reply names the environment you are
+signed in to. To return to `lemma.axiomatic.ai`, unset `LEMMA_ENV` or set it to `production`, and
+restart Antigravity.
+
+A name is one the plugin already knows. A web address is for a Lemma it does not know by name:
+that Lemma describes itself to the plugin at `<address>/.well-known/lemma-plugin.json`, and the
+address must start with `https://`.
+
+Each environment has its own sign-in, settings and approved folders on this machine, so going
+back to one you used before needs no new sign-in. If the plugin does not know the environment
+you set, Antigravity says so and Lemma's tools stay unavailable until you fix the setting; it never
+falls back to production.
+
 ## Sign in
 
 The first time Antigravity uses Lemma, your browser opens to the Lemma sign-in page. Sign in with
@@ -149,6 +177,9 @@ environment that starts Antigravity.
   the OS keychain and sent only to `auth.axiomatic.ai`.
 - **Opens in your browser:** the sign-in page, each new session on `lemma.axiomatic.ai` unless
   you turned that off, and any session Antigravity opens with `open_in_browser`.
+- **With your own Lemma:** the API, sign-in and browser hosts above are that Lemma's instead. For
+  one set by web address, the plugin reads them from `<address>/.well-known/lemma-plugin.json` at
+  each start. The refresh token is sent only to the sign-in host that issued it.
 - **Writes locally:** files you ask Antigravity to download, into the folders listed under "Which
   local files Lemma can reach", each written first as a `.part` file beside it; the refresh
   token, in the OS keychain; your settings and a sign-in lock file in `~/.lemma-mcp`; a note of

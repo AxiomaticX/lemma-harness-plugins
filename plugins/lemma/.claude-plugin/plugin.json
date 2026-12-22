@@ -1,7 +1,7 @@
 {
   "name": "lemma",
   "displayName": "Lemma",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Hand science and engineering work to Lemma: start a session or find and read an earlier one, send files, wait for the run, read the answer, download results, and open it in the browser.",
   "author": {
     "name": "Axiomatic AI",
@@ -28,6 +28,12 @@
     ]
   },
   "userConfig": {
+    "environment": {
+      "type": "string",
+      "title": "Environment",
+      "description": "Which Lemma to use. Leave as production unless Axiomatic gave you another: then type the name Axiomatic gave you, or your Lemma's web address, such as https://lemma.example.com.",
+      "default": "production"
+    },
     "open_browser": {
       "type": "boolean",
       "title": "Open sessions in the browser",

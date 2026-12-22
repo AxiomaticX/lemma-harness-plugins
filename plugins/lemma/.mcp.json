@@ -4,6 +4,7 @@
       "command": "uv",
       "args": ["run", "--frozen", "--no-dev", "--quiet", "--project", "${CLAUDE_PLUGIN_ROOT}/server", "lemma-mcp"],
       "env": {
+        "LEMMA_ENV": "${user_config.environment}",
         "LEMMA_OPEN_BROWSER": "${user_config.open_browser}",
         "LEMMA_DEFAULT_MODEL": "${user_config.default_model}",
         "LEMMA_DEFAULT_MACHINE": "${user_config.default_machine}",

@@ -1,0 +1,23 @@
+{
+  "production": {
+    "domain": "auth.axiomatic.ai",
+    "client_id": "R1t8IDixr1T4cY9haA3CwuCrwZggu3cC",
+    "audience": "https://api.axiomatic-ai.com",
+    "api_url": "https://api.axiomatic-ai.com",
+    "web_url": "https://lemma.axiomatic.ai"
+  },
+  "staging": {
+    "domain": "auth.staging.axiomatic.ai",
+    "client_id": "6migihYWWtTdPl6WLWyaPpCjJ4XJrFr3",
+    "audience": "https://api.staging.axiomatic-ai.com",
+    "api_url": "https://api.staging.axiomatic.ai",
+    "web_url": "https://platform.staging.axiomatic-ai.com"
+  },
+  "demo": {
+    "domain": "<demo Auth0 domain>",
+    "client_id": "<demo Auth0 client id of the Native application for the plugin>",
+    "audience": "<demo Auth0 API identifier>",
+    "api_url": "<demo Lemma API address, https://...>",
+    "web_url": "<demo Lemma web address, https://...>"
+  }
+}

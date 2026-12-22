@@ -8,15 +8,16 @@ import re
 import sys
 from pathlib import Path
 
-from .config import data_dir
+from .config import Target, data_dir, resolve_target, state_dir
+from .errors import LemmaError
 
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 CALLER_META_KEY = "antigravity.google/conversation_id"
 
 
-def directory() -> Path:
+def directory(target: Target) -> Path:
     plugin_data = os.environ.get("PLUGIN_DATA")
-    return (Path(plugin_data) if plugin_data else data_dir()) / "unwaited"
+    return state_dir(target, Path(plugin_data) if plugin_data else data_dir()) / "unwaited"
 
 
 def _run_file(root: Path, caller: str, run_id: str) -> Path | None:
@@ -83,4 +84,11 @@ def decide(event: dict, root: Path) -> dict[str, str]:
 
 
 def main() -> None:
-    print(json.dumps(decide(json.load(sys.stdin), directory())), flush=True)
+    event = json.load(sys.stdin)
+    try:
+        root = directory(resolve_target(refresh=False))
+    except LemmaError:
+        # No environment, so the server started no runs to wait for.
+        print("{}", flush=True)
+        return
+    print(json.dumps(decide(event, root)), flush=True)

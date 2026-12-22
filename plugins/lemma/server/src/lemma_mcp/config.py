@@ -1,6 +1,11 @@
 """Where Lemma lives, how the plugin signs in to it, where it keeps its sign-in lock, and
-persistent plugin settings."""
+persistent plugin settings.
 
+The environments the plugin knows by name are in ``environments.json``. One that is not listed there
+is named by its Lemma web address, and describes its own sign-in and API at
+``<address>/.well-known/lemma-plugin.json``."""
+
+import contextlib
 import json
 import os
 import re
@@ -8,8 +13,21 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from .errors import LemmaError
 
 CONFIG_FILENAME = "config.json"
+ENVIRONMENTS_FILE = Path(__file__).with_name("environments.json")
+ENVIRONMENT_FILENAME = "environment.json"
+ENVIRONMENTS_DIRNAME = "environments"
+DISCOVERY_PATH = "/.well-known/lemma-plugin.json"
+# LEMMA_ENV reaches the MCP server; Claude Code hands its hooks the plugin option instead.
+ENVIRONMENT_VARS = ("LEMMA_ENV", "CLAUDE_PLUGIN_OPTION_ENVIRONMENT")
+DISCOVERY_TIMEOUT_SECONDS = 10
+HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
 
 
 @dataclass(frozen=True)
@@ -24,15 +42,31 @@ class Target:
     def conversation_url(self, conversation_id: str) -> str:
         return f"{self.web_url}/en/lemma/{conversation_id}"
 
+    @property
+    def ready(self) -> bool:
+        """Whether every value is filled in. An environment listed with ``<placeholder>``
+        values is known by name but cannot be used yet."""
+        return all(value and "<" not in value for value in vars(self).values())
 
-TARGET = Target(
-    name="production",
-    domain="auth.axiomatic.ai",
-    client_id="R1t8IDixr1T4cY9haA3CwuCrwZggu3cC",
-    audience="https://api.axiomatic-ai.com",
-    api_url="https://api.axiomatic-ai.com",
-    web_url="https://lemma.axiomatic.ai",
-)
+    @property
+    def account(self) -> str:
+        """What the sign-in is stored under. Outside production it names the sign-in service
+        too, so a token is only ever sent back to the service that issued it."""
+        return self.name if self.name == PRODUCTION_NAME else f"{self.name}+{self.domain}"
+
+
+PRODUCTION_NAME = "production"
+
+
+def load_environments(path: Path = ENVIRONMENTS_FILE) -> dict[str, Target]:
+    """Every Lemma the plugin knows by name, from ``environments.json`` beside this module: one
+    entry per environment, keyed by the name the user types. See CONTRIBUTING.md to add one."""
+    listed = json.loads(path.read_text(encoding="utf-8"))
+    return {name: Target(name=name, **values) for name, values in listed.items()}
+
+
+ENVIRONMENTS = load_environments()
+PRODUCTION = ENVIRONMENTS[PRODUCTION_NAME]
 
 
 def data_dir() -> Path:
@@ -40,6 +74,151 @@ def data_dir() -> Path:
     process that refreshes that token takes the same lock."""
     chosen = os.environ.get("LEMMA_DATA_DIR")
     return Path(chosen) if chosen else Path.home() / ".lemma-mcp"
+
+
+def state_dir(target: Target, base: Path | None = None) -> Path:
+    """Where one environment keeps its sign-in, settings and run records. Production keeps the
+    folder it always had; every other environment gets its own, so nothing is shared."""
+    root = base if base is not None else data_dir()
+    return root if target.name == PRODUCTION_NAME else root / ENVIRONMENTS_DIRNAME / target.name
+
+
+def chosen_environment() -> str:
+    """What the user set as the environment, or "" for none."""
+    for name in ENVIRONMENT_VARS:
+        value = os.environ.get(name, "").strip()
+        # An option the harness did not fill in arrives as its own placeholder.
+        if value and not value.startswith("${"):
+            return value
+    return ""
+
+
+def _https_host(url: str, what: str) -> tuple[str, int | None]:
+    """The host and port of an https URL that carries nothing else."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise LemmaError(f"{what} is not a valid address: {url}") from None
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https":
+        raise LemmaError(f"{what} must start with https://: {url}")
+    if not HOSTNAME.fullmatch(host) or parts.username is not None or parts.password is not None:
+        raise LemmaError(f"{what} is not a valid address: {url}")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise LemmaError(f"{what} must be an address with no path: {url}")
+    return host, None if port == 443 else port
+
+
+def _choices() -> str:
+    usable = ", ".join(name for name, target in ENVIRONMENTS.items() if target.ready)
+    return f"The plugin's environment setting is one of {usable}, or the web address of your Lemma."
+
+
+def named_environment(typed: str) -> Target | None:
+    """The built-in environment the user typed by name or by its web address, "" meaning
+    production; None if it is not one of them."""
+    text = typed.strip()
+    if not text:
+        return PRODUCTION
+    by_name = find_choice(ENVIRONMENTS, text)
+    if by_name is not None:
+        return by_name
+    address = text.rstrip("/").lower()
+    return next((t for t in ENVIRONMENTS.values() if t.web_url == address), None)
+
+
+def environment_address(typed: str) -> str:
+    """The https address of an environment the user typed that is not built in."""
+    text = typed.strip()
+    if "://" not in text and "." not in text:
+        raise LemmaError(f"There is no Lemma environment named '{text}'. {_choices()}")
+    host, port = _https_host(text if "://" in text else f"https://{text}", "The Lemma environment")
+    return f"https://{host}" if port is None else f"https://{host}:{port}"
+
+
+def fetch_environment(address: str) -> Any:
+    """What an environment says about itself. Redirects are refused: the address the user chose
+    must answer for itself."""
+    response = httpx.get(
+        address + DISCOVERY_PATH, timeout=DISCOVERY_TIMEOUT_SECONDS, follow_redirects=False
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def _described_target(address: str, described: Any) -> Target:
+    """The target an environment's own description gives, or ValueError if it is unusable."""
+    if not isinstance(described, dict):
+        raise ValueError("it is not a JSON object")
+    fields = {}
+    for key in ("auth_domain", "client_id", "audience", "api_url"):
+        value = described.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{key} is missing")
+        fields[key] = value.strip()
+    if not HOSTNAME.fullmatch(fields["auth_domain"].lower()):
+        raise ValueError("auth_domain must be a host name")
+    try:
+        _https_host(fields["api_url"], "api_url")
+    except LemmaError as e:
+        raise ValueError(str(e)) from None
+    host = urlsplit(address).netloc
+    return Target(
+        name=host.replace(":", "-"),
+        domain=fields["auth_domain"].lower(),
+        client_id=fields["client_id"],
+        audience=fields["audience"],
+        api_url=fields["api_url"].rstrip("/"),
+        web_url=address,
+    )
+
+
+def resolve_target(
+    typed: str | None = None,
+    *,
+    base: Path | None = None,
+    fetch: Any = fetch_environment,
+    refresh: bool = True,
+) -> Target:
+    """The environment the user chose: one built in, by name, or one read from its own address
+    and remembered, so it still works when that address cannot be reached. ``refresh=False``
+    uses what is remembered without asking again."""
+    chosen = chosen_environment() if typed is None else typed
+    built_in = named_environment(chosen)
+    if built_in is not None:
+        if not built_in.ready:
+            raise LemmaError(
+                f"The Lemma environment '{built_in.name}' is not set up in this version of the "
+                f"plugin yet. {_choices()}"
+            )
+        return built_in
+    address = environment_address(chosen)
+    host = urlsplit(address).netloc
+    root = base if base is not None else data_dir()
+    remembered = root / ENVIRONMENTS_DIRNAME / host.replace(":", "-") / ENVIRONMENT_FILENAME
+
+    def from_memory() -> Target | None:
+        try:
+            return _described_target(address, json.loads(remembered.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return None
+
+    if not refresh and (known := from_memory()) is not None:
+        return known
+    try:
+        described = fetch(address)
+        target = _described_target(address, described)
+    except (httpx.HTTPError, ValueError) as e:
+        if (known := from_memory()) is not None:
+            return known
+        raise LemmaError(
+            f"The Lemma environment at {address} could not be set up: {address}{DISCOVERY_PATH} "
+            f"did not give its settings ({e}). {_choices()}"
+        ) from None
+    with contextlib.suppress(OSError):
+        write_json_atomic(remembered, described)
+    return target
 
 
 def choice_key(label: str) -> str:

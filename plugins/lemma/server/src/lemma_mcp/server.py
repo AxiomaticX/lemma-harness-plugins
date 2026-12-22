@@ -32,13 +32,14 @@ from .client import LemmaClient, conversations, options, plan, runs
 from .client import files as remote_files
 from .config import (
     CONFIG_FILENAME,
-    TARGET,
+    PRODUCTION_NAME,
     Target,
     choice_key,
-    data_dir,
     find_choice,
     load_settings,
+    resolve_target,
     save_settings,
+    state_dir,
     write_json_atomic,
 )
 from .errors import LemmaError, NotFoundError
@@ -298,6 +299,10 @@ SETTING_ENV_VARS = (
     "LEMMA_DEFAULT_MACHINE",
     "LEMMA_MAX_TOOL_OUTPUT_CHARS",
 )
+OTHER_ENVIRONMENT = (
+    "This plugin is set to the Lemma environment at {address}, not production: sessions, "
+    "accounts and files here are that environment's own."
+)
 MEANS_LEMMAS_DEFAULT = {"", "lemmasdefault", "lemmadefault", "default"}
 FIX_SETTINGS = "Change it with /plugin configure lemma@axiomatic-ai, then run /reload-plugins."
 ANTIGRAVITY_FIX_SETTINGS = (
@@ -346,7 +351,8 @@ class App:
         antigravity = os.environ.get("LEMMA_HARNESS", "").strip().lower() == "antigravity"
         project = os.environ.get("CLAUDE_PROJECT_DIR")
         plugin_data = os.environ.get("PLUGIN_DATA")
-        settings_dir = data_dir()
+        target = resolve_target()
+        settings_dir = state_dir(target)
         all_saved = load_settings(settings_dir)
         saved = all_saved if antigravity else {}
         saved_allowed = _saved_allowed_dirs(all_saved)
@@ -367,8 +373,8 @@ class App:
             )
 
         return cls(
-            target=TARGET,
-            client=LemmaClient(Session(TARGET, settings_dir)),
+            target=target,
+            client=LemmaClient(Session(target, settings_dir)),
             project_dir=Path(project) if project else None,
             fallback_dir=Path(plugin_data) / "workspace" if plugin_data else Path.cwd(),
             scratch_dir=Path(plugin_data).parent.parent / "scratch"
@@ -394,7 +400,7 @@ class App:
             ),
             antigravity=antigravity,
             settings_dir=settings_dir,
-            unwaited_dir=unwaited.directory() if antigravity else None,
+            unwaited_dir=unwaited.directory(target) if antigravity else None,
             watchers_dir=None if antigravity else wake_hook.watchers_dir(settings_dir),
         )
 
@@ -808,6 +814,8 @@ def build_server(app: App) -> MCPServer:
     instructions = BACKGROUND_INSTRUCTIONS if app.antigravity else INSTRUCTIONS
     wake = BACKGROUND_WAKE if app.antigravity else WAKE
     wait_description = BACKGROUND_WAIT_FOR_RESULT if app.antigravity else WAIT_FOR_RESULT
+    if app.target.name != PRODUCTION_NAME:
+        instructions = f"{instructions} {OTHER_ENVIRONMENT.format(address=app.target.web_url)}"
     server = MCPServer("lemma", instructions=f"{instructions} {UNTRUSTED}")
 
     async def reported(fn: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any) -> Any:
@@ -1481,5 +1489,24 @@ def build_server(app: App) -> MCPServer:
     return server
 
 
+def unavailable_server(why: str) -> MCPServer:
+    """What runs when the chosen environment cannot be set up: it says why, where the agent will
+    read it, in place of a server that fails to start with no word to the user."""
+    server = MCPServer("lemma", instructions=f"Lemma is not available. {why}")
+
+    @server.tool(annotations=READ_ONLY)
+    async def login() -> str:
+        """Lemma is not available: this says why and what the user should change."""
+        raise ToolError(why)
+
+    return server
+
+
 def main() -> None:
-    build_server(App.from_env()).run()
+    try:
+        app = App.from_env()
+    except LemmaError as e:
+        print(e, file=sys.stderr)
+        unavailable_server(str(e)).run()
+        return
+    build_server(app).run()

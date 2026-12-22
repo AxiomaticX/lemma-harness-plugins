@@ -13,8 +13,8 @@ from mcp_types import ElicitResult, ListRootsResult, Root
 
 from lemma_mcp.client import LemmaClient
 from lemma_mcp.client.runs import RunResult
-from lemma_mcp.errors import NotFoundError, ServerError
-from lemma_mcp.server import App, build_server
+from lemma_mcp.errors import LemmaError, NotFoundError, ServerError
+from lemma_mcp.server import App, build_server, unavailable_server
 
 
 @pytest.fixture
@@ -2062,3 +2062,52 @@ async def test_sending_a_message_to_a_session_whose_plan_is_completed_asks_nothi
 
     assert not result.is_error, result
     assert sent.called and not asked
+
+
+TENANT = "https://lemma.tenant.example"
+TENANT_SETTINGS = {
+    "auth_domain": "tenant.auth.example",
+    "client_id": "tenant-client",
+    "audience": "https://api.tenant.example",
+    "api_url": "https://api.tenant.example",
+}
+
+
+async def test_another_environment_keeps_its_own_state_and_tells_the_agent_where_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, api
+):
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("LEMMA_HARNESS", raising=False)
+    monkeypatch.setenv("LEMMA_ENV", TENANT)
+    api.get(f"{TENANT}/.well-known/lemma-plugin.json").mock(
+        return_value=httpx.Response(200, json=TENANT_SETTINGS)
+    )
+
+    app = App.from_env()
+
+    home = tmp_path / "environments" / "lemma.tenant.example"
+    assert app.target.api_url == "https://api.tenant.example"
+    assert (app.settings_dir, app.watchers_dir) == (home, home / "watchers")
+    assert TENANT in build_server(app).instructions
+
+    monkeypatch.setenv("LEMMA_ENV", "production")
+    production = App.from_env()
+    assert (production.settings_dir, production.target.name) == (tmp_path, "production")
+    assert "not production" not in build_server(production).instructions
+
+
+async def test_an_environment_that_cannot_be_set_up_says_why_instead_of_failing_to_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, api
+):
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LEMMA_ENV", TENANT)
+    api.get(f"{TENANT}/.well-known/lemma-plugin.json").mock(return_value=httpx.Response(404))
+
+    with pytest.raises(LemmaError) as failed:
+        App.from_env()
+
+    server = unavailable_server(str(failed.value))
+    assert TENANT in server.instructions
+    async with Client(server) as client:
+        result = await client.call_tool("login", {})
+        assert result.is_error and TENANT in result.content[0].text
