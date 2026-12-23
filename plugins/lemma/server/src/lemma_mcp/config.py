@@ -23,6 +23,9 @@ CONFIG_FILENAME = "config.json"
 # Antigravity has no plugin options, so the environment its user chose is saved here, in the data
 # folder rather than any one environment's, since it says which environment's folder to use.
 ANTIGRAVITY_FILENAME = "antigravity.json"
+# Codex has no plugin options either. Its settings, run watchers and environment choice are its own.
+CODEX_FILENAME = "codex.json"
+CODEX_DIRNAME = "codex"
 ENVIRONMENTS_FILE = Path(__file__).with_name("environments.json")
 ENVIRONMENT_FILENAME = "environment.json"
 ENVIRONMENTS_DIRNAME = "environments"
@@ -88,6 +91,22 @@ def state_dir(target: Target, base: Path | None = None) -> Path:
     return root if target.name == PRODUCTION_NAME else root / ENVIRONMENTS_DIRNAME / target.name
 
 
+def harness() -> str:
+    """The harness running the plugin, as its manifest names it; "" under Claude Code."""
+    return os.environ.get("LEMMA_HARNESS", "").strip().lower()
+
+
+def codex_dir(target: Target) -> Path:
+    """Where Codex keeps one environment's settings and run watchers, apart from other
+    harnesses'. The sign-in lock stays in ``state_dir``, shared with them."""
+    return state_dir(target) / CODEX_DIRNAME
+
+
+def environment_file() -> str:
+    """The file this harness saves its environment in."""
+    return CODEX_FILENAME if harness() == "codex" else ANTIGRAVITY_FILENAME
+
+
 def environment_override() -> str:
     """The environment set by an environment variable or plugin option, or "" for none."""
     for name in ENVIRONMENT_VARS:
@@ -99,8 +118,8 @@ def environment_override() -> str:
 
 
 def saved_environment(base: Path | None = None) -> str:
-    """The environment saved with Antigravity's configure tool, or "" for none."""
-    path = (base if base is not None else data_dir()) / ANTIGRAVITY_FILENAME
+    """The environment saved with the configure tool, or "" for none."""
+    path = (base if base is not None else data_dir()) / environment_file()
     try:
         value = json.loads(path.read_text(encoding="utf-8")).get("environment", "")
     except (OSError, ValueError, AttributeError):
@@ -109,9 +128,9 @@ def saved_environment(base: Path | None = None) -> str:
 
 
 def save_environment(typed: str, base: Path | None = None) -> None:
-    """Save the environment Antigravity starts in, "" meaning production."""
+    """Save the environment Antigravity or Codex starts in, "" meaning production."""
     root = base if base is not None else data_dir()
-    write_json_atomic(root / ANTIGRAVITY_FILENAME, {"environment": typed.strip()})
+    write_json_atomic(root / environment_file(), {"environment": typed.strip()})
 
 
 def chosen_environment(*, saved: bool = False, base: Path | None = None) -> str:

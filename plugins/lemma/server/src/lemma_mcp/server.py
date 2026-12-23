@@ -22,7 +22,7 @@ from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit, ListRoots, Resolve
-from mcp_types import ListRootsResult, ToolAnnotations
+from mcp_types import ListRootsResult, Root, ToolAnnotations
 from pydantic import BaseModel, Field
 
 from . import unwaited
@@ -35,8 +35,10 @@ from .config import (
     PRODUCTION_NAME,
     Target,
     choice_key,
+    codex_dir,
     environment_override,
     find_choice,
+    harness,
     load_settings,
     resolve_target,
     save_environment,
@@ -110,6 +112,22 @@ BACKGROUND_WAKE = (
     "Call wait_for_result next with conversation_id and run_id; it runs in the background and "
     "wakes you when the run ends, or after wake_after_minutes (default 60) with outcome running."
 )
+CODEX_INSTRUCTIONS = (
+    "Lemma is Axiomatic's research and engineering agent. Start a session with "
+    "create_conversation, and continue it with send_message. Runs take minutes to hours; a "
+    "message from the Lemma plugin arrives in this session when a run ends, so carry on "
+    "meanwhile with other work, or end your turn. Do not answer a question you handed to Lemma "
+    "yourself; report Lemma's answer when the run ends. Find an earlier session with "
+    "find_conversations or list_conversations, and read it with read_conversation before you "
+    "continue it."
+)
+CODEX_WAKE = (
+    "A message arrives when the run ends, or after wake_after_minutes (default 60) with word "
+    "that it is still running. It arrives only once the user has trusted the plugin's hooks "
+    "in /hooks, and not under codex exec: there, call wait_for_result."
+)
+# Codex adds the session's folder to each call of a server that declares this.
+CODEX_SANDBOX_META = "codex/sandbox-state-meta"
 CREATE_CONVERSATION = (
     "Start a new Lemma session with its first message. mode is act (work straight away) or "
     "plan (draft a plan for the user to approve first). model is the tier and provider who runs "
@@ -264,17 +282,17 @@ DefaultMachine = Literal[
 ]
 CONFIGURE = (
     "Read or update the plugin's persistent settings (saved in ~/.lemma-mcp/config.json, so "
-    "they survive plugin updates). Environment variables set when Antigravity started win over "
+    "they survive plugin updates). Environment variables set when {app} started win over "
     "saved settings. Call with no arguments to see the current "
     "settings; pass any subset of open_browser, default_model, default_machine and "
     "max_tool_output_chars to change them immediately without restarting. environment is the "
     "Lemma the plugin signs in to: production, staging, demo, or the web address of your Lemma; "
-    "it takes effect when Antigravity is quit and opened again, and LEMMA_ENV wins over it. Only "
+    "it takes effect when {app} is quit and opened again, and LEMMA_ENV wins over it. Only "
     "change settings when the user asks."
 )
 CONFIGURE_ENVIRONMENT = (
     "Lemma is not available, so only its environment can be changed: production, staging, demo, "
-    "or the web address of your Lemma. It takes effect when Antigravity is quit and opened again. "
+    "or the web address of your Lemma. It takes effect when {app} is quit and opened again. "
     "Only change it when the user asks."
 )
 OutputCap = Annotated[int, Field(gt=0)]
@@ -315,9 +333,9 @@ OTHER_ENVIRONMENT = (
 )
 MEANS_LEMMAS_DEFAULT = {"", "lemmasdefault", "lemmadefault", "default"}
 FIX_SETTINGS = "Change it with /plugin configure lemma@axiomatic-ai, then run /reload-plugins."
-ANTIGRAVITY_FIX_SETTINGS = (
+SAVED_FIX_SETTINGS = (
     "Change it with the configure tool, or fix the LEMMA_DEFAULT_* environment variable and "
-    "restart Antigravity."
+    "restart {app}."
 )
 
 
@@ -331,20 +349,28 @@ def _max_output_chars(raw: str | int | None) -> int:
 
 
 def _is_antigravity() -> bool:
-    return os.environ.get("LEMMA_HARNESS", "").strip().lower() == "antigravity"
+    return harness() == "antigravity"
+
+
+def _is_codex() -> bool:
+    return harness() == "codex"
+
+
+def _app_name() -> str:
+    return "Codex" if _is_codex() else "Antigravity"
 
 
 def choose_environment(typed: str) -> str:
-    """Save the environment Antigravity starts in, once it is known to be usable, and say what
+    """Save the environment Antigravity or Codex starts in, once known to be usable, and say what
     happens next. "" or production means production."""
     target = resolve_target(typed)
     save_environment("" if target.name == PRODUCTION_NAME else typed)
     if environment_override():
         return (
-            f"Saved {target.name}, but LEMMA_ENV is set where Antigravity starts and wins over "
-            "it. Unset LEMMA_ENV, then quit Antigravity and open it again."
+            f"Saved {target.name}, but LEMMA_ENV is set where {_app_name()} starts and wins over "
+            f"it. Unset LEMMA_ENV, then quit {_app_name()} and open it again."
         )
-    return f"Saved {target.name}. Quit Antigravity and open it again to use it."
+    return f"Saved {target.name}. Quit {_app_name()} and open it again to use it."
 
 
 def _parse_open_browser(raw: Any) -> bool:
@@ -366,6 +392,7 @@ class App:
     mistyped_machine: str | None = None
     allowed_dirs: tuple[Path, ...] = ()
     antigravity: bool = False
+    codex: bool = False
     settings_dir: Path | None = None
     unwaited_dir: Path | None = None
     unwaited_base: Path | None = None
@@ -376,13 +403,15 @@ class App:
 
     @classmethod
     def from_env(cls) -> "App":
-        antigravity = _is_antigravity()
+        antigravity, codex = _is_antigravity(), _is_codex()
+        saves_settings = antigravity or codex
         project = os.environ.get("CLAUDE_PROJECT_DIR")
         plugin_data = os.environ.get("PLUGIN_DATA")
-        target = resolve_target(saved=antigravity)
-        settings_dir = state_dir(target)
+        target = resolve_target(saved=saves_settings)
+        sign_in_dir = state_dir(target)
+        settings_dir = codex_dir(target) if codex else sign_in_dir
         all_saved = load_settings(settings_dir)
-        saved = all_saved if antigravity else {}
+        saved = all_saved if saves_settings else {}
         saved_allowed = _saved_allowed_dirs(all_saved)
         typed_model = os.environ.get("LEMMA_DEFAULT_MODEL") or saved.get("default_model") or ""
         typed_machine = (
@@ -402,9 +431,13 @@ class App:
 
         return cls(
             target=target,
-            client=LemmaClient(Session(target, settings_dir)),
+            client=LemmaClient(Session(target, sign_in_dir)),
             project_dir=Path(project) if project else None,
-            fallback_dir=Path(plugin_data) / "workspace" if plugin_data else Path.cwd(),
+            fallback_dir=Path(plugin_data) / "workspace"
+            if plugin_data
+            else settings_dir / "workspace"
+            if codex
+            else Path.cwd(),
             scratch_dir=Path(plugin_data).parent.parent / "scratch"
             if antigravity and plugin_data
             else None,
@@ -427,6 +460,7 @@ class App:
                 ]
             ),
             antigravity=antigravity,
+            codex=codex,
             settings_dir=settings_dir,
             unwaited_dir=unwaited.directory(target) if antigravity else None,
             unwaited_base=unwaited.base() if antigravity else None,
@@ -512,7 +546,9 @@ class App:
             )
         if not ignored:
             return None
-        fix = ANTIGRAVITY_FIX_SETTINGS if self.antigravity else FIX_SETTINGS
+        fix = FIX_SETTINGS
+        if self.antigravity or self.codex:
+            fix = SAVED_FIX_SETTINGS.format(app="Codex" if self.codex else "Antigravity")
         return f"The plugin did not recognize the {' or the '.join(ignored)}. {fix}"
 
     def _load_recent_runs(self) -> dict[str, list[str]]:
@@ -750,8 +786,40 @@ def _declares(ctx: Context, capability: Literal["roots", "elicitation"]) -> bool
     return form is not None and (form.form is not None or form.url is None)
 
 
+def _codex_folders(ctx: Context) -> list[Root]:
+    """The folder of the Codex session making this call, which Codex sends in place of roots."""
+    try:
+        meta = ctx.request_context.meta or {}
+    except (ValueError, RuntimeError):
+        return []
+    state = meta.get(CODEX_SANDBOX_META)
+    cwd = state.get("sandboxCwd") if isinstance(state, dict) else None
+    if not isinstance(cwd, str) or not cwd.startswith("file:"):
+        return []
+    folder = Path(url2pathname(urlparse(cwd).path))
+    # A home folder or above would allow every file the user has.
+    return [] if _too_broad_to_remember(folder) else [Root(uri=cwd)]
+
+
 def _client_roots(ctx: Context) -> ListRoots | ListRootsResult:
-    return ListRoots() if _declares(ctx, "roots") else ListRootsResult(roots=[])
+    if _declares(ctx, "roots"):
+        return ListRoots()
+    return ListRootsResult(roots=_codex_folders(ctx))
+
+
+def _ask_codex_for_folder(server: MCPServer) -> None:
+    """Declare the capability that has Codex send the session's folder. MCPServer has no setting
+    for experimental capabilities, so they are added where both handshakes read them."""
+    lowlevel = server._lowlevel_server
+    original = lowlevel.get_capabilities
+
+    def get_capabilities(
+        notification_options=None, experimental_capabilities=None, extensions=None, **kwargs
+    ):
+        experimental = {**(experimental_capabilities or {}), CODEX_SANDBOX_META: {}}
+        return original(notification_options, experimental, extensions, **kwargs)
+
+    lowlevel.get_capabilities = get_capabilities
 
 
 Workspace = Annotated[ListRootsResult, Resolve(_client_roots)]
@@ -849,12 +917,17 @@ def as_text(result: Any) -> str:
 
 
 def build_server(app: App) -> MCPServer:
-    instructions = BACKGROUND_INSTRUCTIONS if app.antigravity else INSTRUCTIONS
-    wake = BACKGROUND_WAKE if app.antigravity else WAKE
+    instructions, wake = INSTRUCTIONS, WAKE
+    if app.antigravity:
+        instructions, wake = BACKGROUND_INSTRUCTIONS, BACKGROUND_WAKE
+    elif app.codex:
+        instructions, wake = CODEX_INSTRUCTIONS, CODEX_WAKE
     wait_description = BACKGROUND_WAIT_FOR_RESULT if app.antigravity else WAIT_FOR_RESULT
     if app.target.name != PRODUCTION_NAME:
         instructions = f"{instructions} {OTHER_ENVIRONMENT.format(address=app.target.web_url)}"
     server = MCPServer("lemma", instructions=f"{instructions} {UNTRUSTED}")
+    if app.codex:
+        _ask_codex_for_folder(server)
 
     async def reported(fn: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any) -> Any:
         try:
@@ -1493,9 +1566,10 @@ def build_server(app: App) -> MCPServer:
         url = app.target.conversation_url(conversation_id)
         return {"opened": webbrowser.open(url), "url": url}
 
-    if app.antigravity:
+    if app.antigravity or app.codex:
+        app_name = "Codex" if app.codex else "Antigravity"
 
-        @tool(description=CONFIGURE, annotations=CONFIGURE_ANNOTATIONS)
+        @tool(description=CONFIGURE.format(app=app_name), annotations=CONFIGURE_ANNOTATIONS)
         async def configure(
             open_browser: bool | None = None,
             default_model: DefaultModel | None = None,
@@ -1531,10 +1605,10 @@ def build_server(app: App) -> MCPServer:
     return server
 
 
-def unavailable_server(why: str, *, antigravity: bool = False) -> MCPServer:
+def unavailable_server(why: str, *, antigravity: bool = False, codex: bool = False) -> MCPServer:
     """What runs when the chosen environment cannot be set up: it says why, where the agent will
     read it, in place of a server that fails to start with no word to the user. Under Antigravity
-    it can also change the environment, since a saved one may be what failed."""
+    and Codex it can also change the environment, since a saved one may be what failed."""
     server = MCPServer("lemma", instructions=f"Lemma is not available. {why}")
 
     @server.tool(annotations=READ_ONLY)
@@ -1558,7 +1632,13 @@ def unavailable_server(why: str, *, antigravity: bool = False) -> MCPServer:
                 _best_effort(unwaited.clear_everywhere, unwaited.base(), caller, run_id)
             raise ToolError(why)
 
-        @server.tool(description=CONFIGURE_ENVIRONMENT, annotations=CONFIGURE_ANNOTATIONS)
+    if antigravity or codex:
+        app_name = "Codex" if codex else "Antigravity"
+
+        @server.tool(
+            description=CONFIGURE_ENVIRONMENT.format(app=app_name),
+            annotations=CONFIGURE_ANNOTATIONS,
+        )
         async def configure(environment: str) -> str:
             try:
                 return choose_environment(environment)
@@ -1574,7 +1654,7 @@ def start() -> MCPServer:
         return build_server(App.from_env())
     except LemmaError as e:
         print(e, file=sys.stderr)
-        return unavailable_server(str(e), antigravity=_is_antigravity())
+        return unavailable_server(str(e), antigravity=_is_antigravity(), codex=_is_codex())
 
 
 def main() -> None:

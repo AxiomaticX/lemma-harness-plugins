@@ -1,0 +1,27 @@
+{
+  "name": "lemma",
+  "version": "0.9.1",
+  "description": "Hand science and engineering work to Lemma: start a session or find and read an earlier one, send files, wait for the run, read the answer, download results, and open it in the browser.",
+  "author": {
+    "name": "Axiomatic AI",
+    "email": "developers@axiomatic-ai.com",
+    "url": "https://axiomatic.ai"
+  },
+  "homepage": "https://lemma.axiomatic.ai",
+  "repository": "https://github.com/AxiomaticX/lemma-harness-plugins",
+  "license": "MIT",
+  "keywords": ["axiomatic", "lemma", "science", "engineering", "physics"],
+  "skills": "./skills/",
+  "mcpServers": "./codex/mcp.json",
+  "hooks": "./codex/hooks.json",
+  "interface": {
+    "displayName": "Lemma",
+    "shortDescription": "Hand research and computing work to Lemma",
+    "developerName": "Axiomatic AI",
+    "category": "Science & engineering",
+    "websiteURL": "https://lemma.axiomatic.ai",
+    "privacyPolicyURL": "https://axiomatic.ai/privacy-policy",
+    "termsOfServiceURL": "https://axiomatic.ai/eula",
+    "logo": "./assets/icon.png"
+  }
+}

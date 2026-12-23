@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__lemma__(create_conversation|start_workflow|send_message|answer_questions|run_plan|wait_for_result)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/scripts/lemma\" lemma-codex-wake",
+            "commandWindows": "\"%PLUGIN_ROOT%\\scripts\\lemma.cmd\" lemma-codex-wake",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

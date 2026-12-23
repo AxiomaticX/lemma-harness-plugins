@@ -1,0 +1,83 @@
+# Lemma for Codex
+
+[Lemma](https://lemma.axiomatic.ai) is [Axiomatic AI](https://axiomatic.ai)'s agent for research
+and computing in science and engineering. It works on its own machine, with its own tools, and
+keeps a record of every step in a session you can open in the browser.
+
+This plugin lets Codex hand work to Lemma: start a session, send it local files, wait for the run,
+read Lemma's answer, and download the files it produced.
+
+## Before you install
+
+- **A Lemma account.** Sign up at [lemma.axiomatic.ai](https://lemma.axiomatic.ai).
+- **Usage is charged to that account.** Every message Codex sends to Lemma starts a run, and each
+  run costs the same as a message typed in the browser.
+- **Codex** 0.180.0 or newer, and
+  [`uv`](https://docs.astral.sh/uv/getting-started/installation/) on your `PATH`.
+
+## Install
+
+```bash
+codex plugin marketplace add AxiomaticX/lemma-harness-plugins
+codex plugin add lemma@axiomatic-ai
+```
+
+Then, in Codex, run `/hooks` and trust Lemma's hook. Without it, Codex is not told when a run
+ends, and you have to ask it to check.
+
+The first start installs the server's dependencies. If Lemma's tools are missing, wait a minute
+and start a new session.
+
+## Use
+
+Ask in your own words, such as "Ask Lemma to survey recent literature on perovskite solar cell
+stability". The first use opens your browser to sign in.
+
+Runs take minutes to hours. You can keep working, or leave the session idle: when the run ends, a
+message marked "Automated message from the Lemma plugin" arrives in the session and Codex reports
+what Lemma answered. `codex exec` ends before that, so there Codex waits for the run instead.
+
+## Update or remove
+
+```bash
+codex plugin marketplace upgrade
+codex plugin add lemma@axiomatic-ai
+```
+
+After an update, trust the hook again in `/hooks`. To remove the plugin:
+
+```bash
+codex plugin remove lemma@axiomatic-ai
+```
+
+## Settings
+
+Ask Codex to change them, such as "set Lemma to not open the browser" or "set Lemma's environment
+to staging". The settings are open browser, default model, default machine, tool output cap and
+environment. A new environment applies once you quit Codex and open it again. `LEMMA_ENV`,
+`LEMMA_OPEN_BROWSER`, `LEMMA_DEFAULT_MODEL`, `LEMMA_DEFAULT_MACHINE`,
+`LEMMA_MAX_TOOL_OUTPUT_CHARS` and `LEMMA_ALLOWED_DIRS` win over them when set where Codex starts.
+
+## Which local files Lemma can reach
+
+Files are sent from, and saved to, the folder of your Codex session and any folders in
+`LEMMA_ALLOWED_DIRS`. For any other path, Codex asks you first, or the plugin refuses it. A
+session started in your home folder allows nothing without asking. Hidden files and folders, such
+as `.env` or `.ssh`, are always refused. The server is not held to Codex's sandbox, so it can save
+a download in your session's folder even when the sandbox is read-only.
+
+## What the plugin runs, sends and fetches
+
+As for [Claude Code](../README.md#what-the-plugin-runs-sends-and-fetches), with these differences:
+
+- **Runs locally:** the `lemma-mcp` server, and after each call that starts or waits on a run, a
+  hook that starts a background process. That process waits for the run, even after you close
+  Codex, then runs `codex queue` to tell the session, and exits.
+- **Queued messages** reach Codex as your own messages would, so they hold only fixed wording and
+  session and run ids, never text from Lemma.
+- **Writes locally:** as for Claude Code, with settings, run records and a log of failed wake-ups
+  in `~/.lemma-mcp/codex`, and your environment in `~/.lemma-mcp/codex.json`.
+
+## Support
+
+Email [developers@axiomatic-ai.com](mailto:developers@axiomatic-ai.com).
