@@ -41,6 +41,42 @@ claude plugin marketplace add AxiomaticX/lemma-harness-plugins --scope user
 claude plugin install lemma@axiomatic-ai --scope user
 ```
 
+### Choose an environment
+
+Most people use Lemma at `lemma.axiomatic.ai`, which is the `production` environment and the
+default, and can skip this. If Axiomatic gave you another Lemma, such as a staging, demo or
+organization one, set **Environment** to the name Axiomatic gave you, or to that Lemma's web
+address.
+
+To set it while installing, from a terminal:
+
+```bash
+claude plugin install lemma@axiomatic-ai --config "environment=staging"
+```
+
+```bash
+claude plugin install lemma@axiomatic-ai --config "environment=https://lemma.example.com"
+```
+
+To change it after installing:
+
+1. Run `/plugin configure lemma@axiomatic-ai`.
+2. Set **Environment** to the name or web address, or to `production` to return to
+   `lemma.axiomatic.ai`.
+3. Run `/reload-plugins`.
+4. Ask Claude to sign in to Lemma. Its reply names the environment you are signed in to.
+
+Claude Code uses one environment at a time.
+
+A name is one the plugin already knows. A web address is for a Lemma it does not know by name:
+that Lemma describes itself to the plugin at `<address>/.well-known/lemma-plugin.json`, and the
+address must start with `https://`.
+
+Each environment has its own sign-in, settings and approved folders on this machine, so going
+back to one you used before needs no new sign-in. If the plugin does not know the environment
+you set, Claude says so and Lemma's tools stay unavailable until you fix the setting; it never
+falls back to production.
+
 ## Sign in
 
 The first time Claude uses Lemma, your browser opens to the Lemma sign-in page. Sign in with
@@ -96,6 +132,7 @@ Change these with `/plugin configure lemma@axiomatic-ai`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| Environment | production | Which Lemma the plugin uses. See "Choose an environment" under Install. |
 | Open sessions in the browser | On | Opens each new session in your browser as soon as Claude sends its first message. |
 | Default model | Lemma's default | The model a new session uses when you don't name one. Lemma's default is the model Lemma would use in the browser. The other values are Anthropic Pro Fast, Anthropic Pro, Anthropic Normal, Google Pro, Google Normal, Open-weight Pro, and Open-weight Normal. |
 | Default machine | Standard | The machine a new session runs on when you don't name one. The values are Standard, Enhanced, High performance, Max, and GPU. Larger machines cost more. The machine cannot change once a session has started. |
@@ -206,10 +243,14 @@ saved to `workspace/` in the plugin's data folder.
   the OS keychain and sent only to `auth.axiomatic.ai`.
 - **Opens in your browser:** the sign-in page, each new session on `lemma.axiomatic.ai` unless
   you turned that off, and any session Claude opens with `open_in_browser`.
+- **With your own Lemma:** the API, sign-in and browser hosts above are that Lemma's instead. For
+  one set by web address, the plugin reads them from `<address>/.well-known/lemma-plugin.json` at
+  each start. The refresh token is sent only to the sign-in host that issued it.
 - **Writes locally:** files you ask Claude to download, into the folders listed under "Which local
   files Lemma can reach", each written first as a `.part` file beside it; the refresh token, in the
-  OS keychain; a sign-in lock file in `~/.lemma-mcp`; output Claude saves with `output_file`; and
-  the Python environment, in `server/.venv` in the installed plugin and in `uv`'s cache.
+  OS keychain; a sign-in lock file in `~/.lemma-mcp`, and under `~/.lemma-mcp/environments` the
+  settings of any Lemma of your own; output Claude saves with `output_file`; and the Python
+  environment, in `server/.venv` in the installed plugin and in `uv`'s cache.
 
 Nothing else is sent anywhere.
 

@@ -32,13 +32,16 @@ from .client import LemmaClient, conversations, options, plan, runs
 from .client import files as remote_files
 from .config import (
     CONFIG_FILENAME,
-    TARGET,
+    PRODUCTION_NAME,
     Target,
     choice_key,
-    data_dir,
+    environment_override,
     find_choice,
     load_settings,
+    resolve_target,
+    save_environment,
     save_settings,
+    state_dir,
     write_json_atomic,
 )
 from .errors import LemmaError, NotFoundError
@@ -67,8 +70,9 @@ DESTRUCTIVE = ToolAnnotations(
 LOGOUT_ANNOTATIONS = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
 )
+# Open-world: an environment given by address is looked up there before it is saved.
 CONFIGURE_ANNOTATIONS = ToolAnnotations(
-    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
 )
 CUT_OUTPUT = (
     "[Output cut at {cap} of {total} characters. To get the rest, call this tool again with the "
@@ -263,8 +267,15 @@ CONFIGURE = (
     "they survive plugin updates). Environment variables set when Antigravity started win over "
     "saved settings. Call with no arguments to see the current "
     "settings; pass any subset of open_browser, default_model, default_machine and "
-    "max_tool_output_chars to change them immediately without restarting. Only change settings "
-    "when the user asks."
+    "max_tool_output_chars to change them immediately without restarting. environment is the "
+    "Lemma the plugin signs in to: production, staging, demo, or the web address of your Lemma; "
+    "it takes effect when Antigravity is quit and opened again, and LEMMA_ENV wins over it. Only "
+    "change settings when the user asks."
+)
+CONFIGURE_ENVIRONMENT = (
+    "Lemma is not available, so only its environment can be changed: production, staging, demo, "
+    "or the web address of your Lemma. It takes effect when Antigravity is quit and opened again. "
+    "Only change it when the user asks."
 )
 OutputCap = Annotated[int, Field(gt=0)]
 
@@ -298,6 +309,10 @@ SETTING_ENV_VARS = (
     "LEMMA_DEFAULT_MACHINE",
     "LEMMA_MAX_TOOL_OUTPUT_CHARS",
 )
+OTHER_ENVIRONMENT = (
+    "This plugin is set to the Lemma environment at {address}, not production: sessions, "
+    "accounts and files here are that environment's own."
+)
 MEANS_LEMMAS_DEFAULT = {"", "lemmasdefault", "lemmadefault", "default"}
 FIX_SETTINGS = "Change it with /plugin configure lemma@axiomatic-ai, then run /reload-plugins."
 ANTIGRAVITY_FIX_SETTINGS = (
@@ -313,6 +328,23 @@ def _max_output_chars(raw: str | int | None) -> int:
     except (ValueError, OverflowError):
         return DEFAULT_MAX_OUTPUT_CHARS
     return chars if chars > 0 else DEFAULT_MAX_OUTPUT_CHARS
+
+
+def _is_antigravity() -> bool:
+    return os.environ.get("LEMMA_HARNESS", "").strip().lower() == "antigravity"
+
+
+def choose_environment(typed: str) -> str:
+    """Save the environment Antigravity starts in, once it is known to be usable, and say what
+    happens next. "" or production means production."""
+    target = resolve_target(typed)
+    save_environment("" if target.name == PRODUCTION_NAME else typed)
+    if environment_override():
+        return (
+            f"Saved {target.name}, but LEMMA_ENV is set where Antigravity starts and wins over "
+            "it. Unset LEMMA_ENV, then quit Antigravity and open it again."
+        )
+    return f"Saved {target.name}. Quit Antigravity and open it again to use it."
 
 
 def _parse_open_browser(raw: Any) -> bool:
@@ -336,6 +368,7 @@ class App:
     antigravity: bool = False
     settings_dir: Path | None = None
     unwaited_dir: Path | None = None
+    unwaited_base: Path | None = None
     watchers_dir: Path | None = None
     fallback_dir: Path | None = None
     scratch_dir: Path | None = None
@@ -343,10 +376,11 @@ class App:
 
     @classmethod
     def from_env(cls) -> "App":
-        antigravity = os.environ.get("LEMMA_HARNESS", "").strip().lower() == "antigravity"
+        antigravity = _is_antigravity()
         project = os.environ.get("CLAUDE_PROJECT_DIR")
         plugin_data = os.environ.get("PLUGIN_DATA")
-        settings_dir = data_dir()
+        target = resolve_target(saved=antigravity)
+        settings_dir = state_dir(target)
         all_saved = load_settings(settings_dir)
         saved = all_saved if antigravity else {}
         saved_allowed = _saved_allowed_dirs(all_saved)
@@ -367,8 +401,8 @@ class App:
             )
 
         return cls(
-            target=TARGET,
-            client=LemmaClient(Session(TARGET, settings_dir)),
+            target=target,
+            client=LemmaClient(Session(target, settings_dir)),
             project_dir=Path(project) if project else None,
             fallback_dir=Path(plugin_data) / "workspace" if plugin_data else Path.cwd(),
             scratch_dir=Path(plugin_data).parent.parent / "scratch"
@@ -394,7 +428,8 @@ class App:
             ),
             antigravity=antigravity,
             settings_dir=settings_dir,
-            unwaited_dir=unwaited.directory() if antigravity else None,
+            unwaited_dir=unwaited.directory(target) if antigravity else None,
+            unwaited_base=unwaited.base() if antigravity else None,
             watchers_dir=None if antigravity else wake_hook.watchers_dir(settings_dir),
         )
 
@@ -408,9 +443,12 @@ class App:
             if self.default_machine is not None
             else "Lemma's default",
             "max_tool_output_chars": self.max_output_chars,
+            "environment": self.target.name,
             "config_path": str(self.settings_dir / CONFIG_FILENAME) if self.settings_dir else None,
         }
         overrides = [name for name in SETTING_ENV_VARS if os.environ.get(name)]
+        if environment_override():
+            overrides.append("LEMMA_ENV")
         if overrides:
             info["env_overrides"] = overrides
         return info
@@ -422,7 +460,10 @@ class App:
         default_model: DefaultModel | None = None,
         default_machine: DefaultMachine | None = None,
         max_tool_output_chars: int | None = None,
+        environment: str | None = None,
     ) -> dict[str, Any]:
+        # Checked first, so a refused environment leaves every other setting as it was.
+        chosen = choose_environment(environment) if environment is not None else None
         updates: dict[str, Any] = {}
         if open_browser is not None:
             self.open_browser = open_browser
@@ -440,7 +481,10 @@ class App:
             updates["max_tool_output_chars"] = max_tool_output_chars
         if updates and self.settings_dir is not None:
             save_settings(self.settings_dir, updates)
-        return self.settings()
+        shown = self.settings()
+        if chosen is not None:
+            shown["environment_note"] = chosen
+        return shown
 
     def starting(
         self, model: str | None, provider: str | None, machine: str | None
@@ -808,6 +852,8 @@ def build_server(app: App) -> MCPServer:
     instructions = BACKGROUND_INSTRUCTIONS if app.antigravity else INSTRUCTIONS
     wake = BACKGROUND_WAKE if app.antigravity else WAKE
     wait_description = BACKGROUND_WAIT_FOR_RESULT if app.antigravity else WAIT_FOR_RESULT
+    if app.target.name != PRODUCTION_NAME:
+        instructions = f"{instructions} {OTHER_ENVIRONMENT.format(address=app.target.web_url)}"
     server = MCPServer("lemma", instructions=f"{instructions} {UNTRUSTED}")
 
     async def reported(fn: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any) -> Any:
@@ -1305,6 +1351,8 @@ def build_server(app: App) -> MCPServer:
         caller: Caller = None,
     ) -> dict[str, Any]:
         if app.antigravity:
+            if app.unwaited_base is not None and caller:
+                _best_effort(unwaited.clear_everywhere, app.unwaited_base, caller, run_id)
             if timeout_s is not None:
                 window = float(max(0, min(timeout_s, MAX_WAKE_MINUTES * 60)))
             else:
@@ -1453,12 +1501,14 @@ def build_server(app: App) -> MCPServer:
             default_model: DefaultModel | None = None,
             default_machine: DefaultMachine | None = None,
             max_tool_output_chars: OutputCap | None = None,
+            environment: str | None = None,
         ) -> dict[str, Any]:
             return app.configure(
                 open_browser=open_browser,
                 default_model=default_model,
                 default_machine=default_machine,
                 max_tool_output_chars=max_tool_output_chars,
+                environment=environment,
             )
 
     @tool(annotations=IDEMPOTENT_WRITE)
@@ -1481,5 +1531,51 @@ def build_server(app: App) -> MCPServer:
     return server
 
 
+def unavailable_server(why: str, *, antigravity: bool = False) -> MCPServer:
+    """What runs when the chosen environment cannot be set up: it says why, where the agent will
+    read it, in place of a server that fails to start with no word to the user. Under Antigravity
+    it can also change the environment, since a saved one may be what failed."""
+    server = MCPServer("lemma", instructions=f"Lemma is not available. {why}")
+
+    @server.tool(annotations=READ_ONLY)
+    async def login() -> str:
+        """Lemma is not available: this says why and what the user should change."""
+        raise ToolError(why)
+
+    if antigravity:
+
+        @server.tool(annotations=READ_ONLY)
+        async def wait_for_result(
+            conversation_id: Id,
+            run_id: Id,
+            timeout_s: int | None = None,
+            wake_after_minutes: int = WAKE_AFTER_MINUTES,
+            caller: Caller = None,
+        ) -> dict[str, Any]:
+            """Lemma is not available: this forgets the run, which Antigravity's Stop hook asks
+            for, and says why."""
+            if caller:
+                _best_effort(unwaited.clear_everywhere, unwaited.base(), caller, run_id)
+            raise ToolError(why)
+
+        @server.tool(description=CONFIGURE_ENVIRONMENT, annotations=CONFIGURE_ANNOTATIONS)
+        async def configure(environment: str) -> str:
+            try:
+                return choose_environment(environment)
+            except LemmaError as e:
+                raise ToolError(str(e)) from None
+
+    return server
+
+
+def start() -> MCPServer:
+    """The server for the environment chosen, or the one that says why it is unavailable."""
+    try:
+        return build_server(App.from_env())
+    except LemmaError as e:
+        print(e, file=sys.stderr)
+        return unavailable_server(str(e), antigravity=_is_antigravity())
+
+
 def main() -> None:
-    build_server(App.from_env()).run()
+    start().run()

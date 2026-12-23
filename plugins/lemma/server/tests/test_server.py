@@ -13,8 +13,8 @@ from mcp_types import ElicitResult, ListRootsResult, Root
 
 from lemma_mcp.client import LemmaClient
 from lemma_mcp.client.runs import RunResult
-from lemma_mcp.errors import NotFoundError, ServerError
-from lemma_mcp.server import App, build_server
+from lemma_mcp.errors import LemmaError, NotFoundError, ServerError
+from lemma_mcp.server import App, build_server, unavailable_server
 
 
 @pytest.fixture
@@ -1527,6 +1527,7 @@ async def test_configure_persists_settings_and_applies_them_live(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("LEMMA_HARNESS", "antigravity")
+    monkeypatch.delenv("LEMMA_ENV", raising=False)
 
     loaded = App.from_env()
     server = build_server(loaded)
@@ -1537,6 +1538,7 @@ async def test_configure_persists_settings_and_applies_them_live(
         "default_model": "Lemma's default",
         "default_machine": "Lemma's default",
         "max_tool_output_chars": 40_000,
+        "environment": "production",
         "config_path": str(tmp_path / "config.json"),
     }
     assert not (tmp_path / "config.json").exists()
@@ -1557,6 +1559,7 @@ async def test_configure_persists_settings_and_applies_them_live(
         "default_model": "Anthropic · Pro",
         "default_machine": "GPU",
         "max_tool_output_chars": 5000,
+        "environment": "production",
         "config_path": str(tmp_path / "config.json"),
     }
     assert loaded.max_output_chars == 5000
@@ -1694,7 +1697,7 @@ async def test_every_tool_declares_accurate_mcp_annotations(app: App, antigravit
         "delete_plan",
         "logout",
     }
-    assert local_only == ({"configure"} if antigravity else set())
+    assert local_only == set()
 
 
 async def test_the_readme_read_only_allowlist_matches_the_read_only_tools(app: App):
@@ -2062,3 +2065,142 @@ async def test_sending_a_message_to_a_session_whose_plan_is_completed_asks_nothi
 
     assert not result.is_error, result
     assert sent.called and not asked
+
+
+TENANT = "https://lemma.tenant.example"
+TENANT_SETTINGS = {
+    "auth_domain": "tenant.auth.example",
+    "client_id": "tenant-client",
+    "audience": "https://api.tenant.example",
+    "api_url": "https://api.tenant.example",
+}
+
+
+async def test_another_environment_keeps_its_own_state_and_tells_the_agent_where_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, api
+):
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("LEMMA_HARNESS", raising=False)
+    monkeypatch.setenv("LEMMA_ENV", TENANT)
+    api.get(f"{TENANT}/.well-known/lemma-plugin.json").mock(
+        return_value=httpx.Response(200, json=TENANT_SETTINGS)
+    )
+
+    app = App.from_env()
+
+    home = tmp_path / "environments" / "lemma.tenant.example"
+    assert app.target.api_url == "https://api.tenant.example"
+    assert (app.settings_dir, app.watchers_dir) == (home, home / "watchers")
+    assert TENANT in build_server(app).instructions
+
+    monkeypatch.setenv("LEMMA_ENV", "production")
+    production = App.from_env()
+    assert (production.settings_dir, production.target.name) == (tmp_path, "production")
+    assert "not production" not in build_server(production).instructions
+
+
+async def test_an_environment_that_cannot_be_set_up_says_why_instead_of_failing_to_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, api
+):
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LEMMA_ENV", TENANT)
+    api.get(f"{TENANT}/.well-known/lemma-plugin.json").mock(return_value=httpx.Response(404))
+
+    with pytest.raises(LemmaError) as failed:
+        App.from_env()
+
+    server = unavailable_server(str(failed.value))
+    assert TENANT in server.instructions
+    async with Client(server) as client:
+        result = await client.call_tool("login", {})
+        assert result.is_error and TENANT in result.content[0].text
+
+
+def _antigravity_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for name in (*SETTING_ENV_VARS, "LEMMA_ENV", "CLAUDE_PLUGIN_OPTION_ENVIRONMENT", "PLUGIN_DATA"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LEMMA_HARNESS", "antigravity")
+
+
+async def test_antigravity_saves_its_environment_and_starts_in_it_next_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _antigravity_home(monkeypatch, tmp_path)
+    running = App.from_env()
+
+    shown = _structured(await build_server(running).call_tool("configure", {"environment": "demo"}))
+
+    # The running server stays where it signed in; the next start uses the saved choice.
+    assert shown["environment"] == "production"
+    assert shown["environment_note"] == "Saved demo. Quit Antigravity and open it again to use it."
+    assert running.target.name == "production"
+    restarted = App.from_env()
+    assert restarted.target.name == "demo"
+    assert restarted.settings_dir == tmp_path / "environments" / "demo"
+    assert restarted.unwaited_dir == tmp_path / "environments" / "demo" / "unwaited"
+
+    await build_server(restarted).call_tool("configure", {"environment": "production"})
+    assert App.from_env().target.name == "production"
+
+
+async def test_a_saved_antigravity_environment_never_moves_claude_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _antigravity_home(monkeypatch, tmp_path)
+    await build_server(App.from_env()).call_tool("configure", {"environment": "demo"})
+
+    monkeypatch.delenv("LEMMA_HARNESS")
+    assert App.from_env().target.name == "production"
+
+
+async def test_an_unknown_environment_is_refused_and_nothing_is_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _antigravity_home(monkeypatch, tmp_path)
+    server = build_server(App.from_env())
+
+    with pytest.raises(ToolError, match="no Lemma environment named 'demoo'"):
+        await server.call_tool("configure", {"environment": "demoo", "default_machine": "GPU"})
+
+    assert not (tmp_path / "antigravity.json").exists()
+    assert not (tmp_path / "config.json").exists()
+    assert App.from_env().target.name == "production"
+
+
+async def test_lemma_env_wins_over_the_saved_environment_and_configure_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _antigravity_home(monkeypatch, tmp_path)
+    monkeypatch.setenv("LEMMA_ENV", "staging")
+    loaded = App.from_env()
+
+    shown = _structured(await build_server(loaded).call_tool("configure", {"environment": "demo"}))
+
+    assert shown["environment"] == "staging"
+    assert shown["env_overrides"] == ["LEMMA_ENV"]
+    assert "LEMMA_ENV is set where Antigravity starts and wins over it" in shown["environment_note"]
+    assert App.from_env().target.name == "staging"
+    monkeypatch.delenv("LEMMA_ENV")
+    assert App.from_env().target.name == "demo"
+
+
+async def test_antigravity_can_change_a_saved_environment_that_cannot_be_set_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, api
+):
+    _antigravity_home(monkeypatch, tmp_path)
+    (tmp_path / "antigravity.json").write_text(json.dumps({"environment": TENANT}))
+    api.get(f"{TENANT}/.well-known/lemma-plugin.json").mock(return_value=httpx.Response(404))
+    with pytest.raises(LemmaError) as failed:
+        App.from_env()
+
+    async with Client(unavailable_server(str(failed.value), antigravity=True)) as client:
+        refused = await client.call_tool("configure", {"environment": "nowhere"})
+        assert refused.is_error
+        saved = await client.call_tool("configure", {"environment": "demo"})
+        assert not saved.is_error, saved
+        assert "Saved demo" in saved.content[0].text
+
+    assert App.from_env().target.name == "demo"
+    tools = {tool.name for tool in await unavailable_server("why").list_tools()}
+    assert tools == {"login"}

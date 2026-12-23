@@ -22,7 +22,7 @@ from .client.runs import (
     wait,
     wait_window,
 )
-from .config import TARGET, data_dir, write_json_atomic
+from .config import data_dir, resolve_target, state_dir, write_json_atomic
 from .errors import LemmaError
 
 DEFAULT_MINUTES = 60
@@ -278,8 +278,14 @@ def main() -> None:
     found = hook_run(json.load(sys.stdin))
     if found is None:
         return
-    client = LemmaClient(Session(TARGET, data_dir(), interactive=False))
-    line = asyncio.run(follow(client, *found, watchers=watchers_dir()))
+    try:
+        target = resolve_target(refresh=False)
+    except LemmaError as e:
+        print(stopped_line(found[0], found[1], str(e)), flush=True)
+        sys.exit(WAKE_CLAUDE)
+    home = state_dir(target)
+    client = LemmaClient(Session(target, home, interactive=False))
+    line = asyncio.run(follow(client, *found, watchers=watchers_dir(home)))
     if line is None:
         return
     print(line, flush=True)

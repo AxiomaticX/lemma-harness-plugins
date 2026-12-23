@@ -8,15 +8,28 @@ import re
 import sys
 from pathlib import Path
 
-from .config import data_dir
+from .config import ENVIRONMENTS_DIRNAME, Target, data_dir, state_dir
 
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 CALLER_META_KEY = "antigravity.google/conversation_id"
 
 
-def directory() -> Path:
+def base() -> Path:
+    """The folder every environment's runs are kept under."""
     plugin_data = os.environ.get("PLUGIN_DATA")
-    return (Path(plugin_data) if plugin_data else data_dir()) / "unwaited"
+    return Path(plugin_data) if plugin_data else data_dir()
+
+
+def directory(target: Target, root: Path | None = None) -> Path:
+    return state_dir(target, root if root is not None else base()) / "unwaited"
+
+
+def every_directory(root: Path | None = None) -> list[Path]:
+    """Every environment's folder of runs. The hook reads them all, since the environment the
+    server started in may no longer be the one saved, and an Antigravity conversation's id is
+    its own whichever environment its runs are in."""
+    top = root if root is not None else base()
+    return [top / "unwaited", *sorted((top / ENVIRONMENTS_DIRNAME).glob("*/unwaited"))]
 
 
 def _run_file(root: Path, caller: str, run_id: str) -> Path | None:
@@ -72,15 +85,26 @@ def stop_reason(runs: list[dict[str, str]]) -> str:
     )
 
 
-def decide(event: dict, root: Path) -> dict[str, str]:
+def clear_everywhere(root: Path, caller: str, run_id: str) -> None:
+    """Forget a run in every environment's folder under ``root``, so one started before the
+    environment changed is not asked for again once the agent has tried to wait on it."""
+    for folder in every_directory(root):
+        clear(folder, caller, run_id)
+
+
+def decide(event: dict, *roots: Path) -> dict[str, str]:
     """The Stop hook's answer: continue while a run has no wait on it, once per turn."""
     if event.get("continuationActive"):
         return {}
-    runs = pending(root, str(event.get("conversationId") or ""))
+    caller = str(event.get("conversationId") or "")
+    runs = [run for root in roots for run in pending(root, caller)]
     if not runs:
         return {}
     return {"decision": "continue", "reason": stop_reason(runs)}
 
 
 def main() -> None:
-    print(json.dumps(decide(json.load(sys.stdin), directory())), flush=True)
+    # Every Antigravity server, the unavailable one too, answers wait_for_result and forgets the
+    # run it is asked about, so whichever server is behind this conversation, asking is safe.
+    event = json.load(sys.stdin)
+    print(json.dumps(decide(event, *every_directory())), flush=True)

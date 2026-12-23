@@ -147,11 +147,11 @@ class TokenStore:
     """The refresh token in the OS keychain, with a private file fallback without a keychain."""
 
     def __init__(self, target: Target, data_dir: Path) -> None:
-        self._account = target.name
-        self._fallback = data_dir / f"token-{target.name}.json"
+        self._account = target.account
+        self._fallback = data_dir / f"token-{target.account}.json"
         data_dir.mkdir(parents=True, exist_ok=True)
         self.lock = AsyncFileLock(
-            data_dir / f"auth-{target.name}.lock", timeout=LOCK_TIMEOUT_SECONDS
+            data_dir / f"auth-{target.account}.lock", timeout=LOCK_TIMEOUT_SECONDS
         )
 
     def get(self) -> str | None:

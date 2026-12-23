@@ -63,3 +63,41 @@ which still fails on any error. Remove `server/.venv` first if you ran `uv sync`
 agy plugin validate plugins/lemma
 agy plugin install /path/to/lemma-harness-plugins/plugins/lemma
 ```
+
+## Environments
+
+The Lemmas the plugin knows by name are listed in
+`plugins/lemma/server/src/lemma_mcp/environments.json`, one entry per environment. To add one
+(staging, demo, a tenant), add an entry beside `production`:
+
+```json
+"staging": {
+  "domain": "its Auth0 domain",
+  "client_id": "client id of its Auth0 Native application for the plugin",
+  "audience": "its Auth0 API identifier",
+  "api_url": "https://its Lemma API, no trailing slash",
+  "web_url": "https://its Lemma in the browser, no trailing slash"
+}
+```
+
+The key is the name a user sets as the plugin's environment: lower-case letters, digits and
+hyphens. To give every environment another value, add a field to `Target` in `config.py` and
+to each entry. `uv run pytest` checks every entry. This repository is public, so a name and its
+hosts added here are public too.
+
+Each one needs an Auth0 application of type Native for the plugin, with refresh tokens turned on
+and these callback URLs allowed: `http://127.0.0.1:47815/callback`,
+`http://127.0.0.1:47816/callback` and `http://127.0.0.1:47817/callback`. None of the values is a
+secret.
+
+A deployment that should not be named here can be reached by its web address instead, if it
+serves the same values at `/.well-known/lemma-plugin.json`:
+
+```json
+{
+  "auth_domain": "tenant.auth.example",
+  "client_id": "the Auth0 Native application made for the plugin",
+  "audience": "https://api.tenant.example",
+  "api_url": "https://api.tenant.example"
+}
+```
