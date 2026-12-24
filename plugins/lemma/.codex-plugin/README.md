@@ -28,6 +28,33 @@ ends, and you have to ask it to check.
 The first start installs the server's dependencies. If Lemma's tools are missing, wait a minute
 and start a new session.
 
+### Choose an environment
+
+Most people use Lemma at `lemma.axiomatic.ai`, which is the `production` environment and the
+default, and can skip this. If Axiomatic gave you another Lemma, set the environment to the name
+Axiomatic gave you, such as `staging`, or to that Lemma's web address.
+
+To set it while installing, write it to `codex.json` before Lemma first starts. On macOS or Linux:
+
+```bash
+mkdir -p ~/.lemma-mcp && echo '{"environment": "staging"}' > ~/.lemma-mcp/codex.json
+```
+
+On Windows, in PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.lemma-mcp" | Out-Null
+Set-Content "$HOME\.lemma-mcp\codex.json" '{"environment": "staging"}' -Encoding ascii
+```
+
+Keep `-Encoding ascii`: some PowerShell versions otherwise add a byte order mark, and the plugin
+then ignores the file. If you set `LEMMA_DATA_DIR`, put `codex.json` in that folder instead.
+
+To change it later, ask Codex, such as "set Lemma's environment to staging", or edit the file.
+Then quit Codex or the ChatGPT app, open it again, and ask it to sign in to Lemma. Its reply names
+the environment. To return to `lemma.axiomatic.ai`, set it to `production`. `LEMMA_ENV`, if set
+where Codex starts, wins over the file.
+
 ## Use
 
 Ask in your own words, such as "Ask Lemma to survey recent literature on perovskite solar cell
