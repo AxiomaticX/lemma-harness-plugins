@@ -23,7 +23,8 @@ are also named `lemma`. Users call the skill as `/lemma`; its full name in Claud
   `.claude-plugin/marketplace.json` and reads this manifest in place of Claude Code's. The
   manifest names its hooks file, or Codex would load Claude Code's. Codex hooks can't wake an
   idle session, so `lemma-codex-wake` starts a detached watcher that sends the news with
-  `codex queue`.
+  `codex queue`. ChatGPT app chats don't run the hook; `codex_host.py` recognizes them, and the
+  server then tells Codex to wait in the turn.
 - `README.md` and `LICENSE`: the user guide and license the plugin directory reads from this
   folder.
 - `hooks/hooks.json`: after `send_message` or a `wait_for_result` that found the run still going,

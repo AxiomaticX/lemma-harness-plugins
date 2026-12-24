@@ -68,15 +68,16 @@ Runs take minutes to hours. What happens when one ends depends on where you use 
 | Where | When a run ends |
 |---|---|
 | Codex CLI | A message arrives in the session on its own, and Codex reports the answer. |
-| ChatGPT desktop app chat | Nothing arrives. Ask Codex to check the run, or ask it to wait. |
+| ChatGPT desktop app chat | Codex waits for the run in the same turn, then reports the answer. |
 | `codex exec` | It ends before the run does, so ask Codex to wait. |
 
 **In the Codex CLI**, you can keep working or leave the session idle. The message is marked
 "Automated message from the Lemma plugin". This needs Lemma's hook trusted in `/hooks`.
 
-**In a ChatGPT app chat**, the hook that sends the message does not run. Add "and wait for the
-result" to your request, and Codex holds the turn open until the run ends. Each wait lasts up to
-10 minutes, so a longer run takes several. Or ask later, such as "check the Lemma survey".
+**In a ChatGPT app chat**, the hook that sends the message does not run, so Codex keeps the turn
+open while the run goes. Each wait lasts up to 10 minutes, and Codex waits again for a longer run.
+To have it end its turn instead, say "don't wait for it", and ask it later to check the run. The
+plugin recognizes an app chat by how the app starts it, which is not possible on Windows.
 
 ## Update or remove
 
@@ -115,6 +116,8 @@ As for [Claude Code](../README.md#what-the-plugin-runs-sends-and-fetches), with 
 - **Runs locally:** the `lemma-mcp` server, and after each call that starts or waits on a run, a
   hook that starts a background process. That process waits for the run, even after you close
   Codex, then runs `codex queue` to tell the session, and exits.
+- **Checks how it was started:** on macOS and Linux the server runs `ps` on its parent processes,
+  to tell an app chat from the CLI.
 - **Queued messages** reach Codex as your own messages would, so they hold only fixed wording and
   session and run ids, never text from Lemma.
 - **Writes locally:** as for Claude Code, with settings, run records and a log of failed wake-ups

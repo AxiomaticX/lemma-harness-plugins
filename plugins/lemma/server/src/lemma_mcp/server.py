@@ -25,7 +25,7 @@ from mcp.server.mcpserver.resolve import Elicit, ListRoots, Resolve
 from mcp_types import ListRootsResult, Root, ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import unwaited
+from . import codex_host, unwaited
 from . import wake as wake_hook
 from .auth import Session
 from .client import LemmaClient, conversations, options, plan, runs
@@ -125,6 +125,27 @@ CODEX_WAKE = (
     "A message arrives when the run ends, or after wake_after_minutes (default 60) with word "
     "that it is still running. It arrives only once the user has trusted the plugin's hooks "
     "in /hooks, and not under codex exec: there, call wait_for_result."
+)
+NO_WAKE_INSTRUCTIONS = (
+    "Lemma is Axiomatic's research and engineering agent. Start a session with "
+    "create_conversation, and continue it with send_message. Runs take minutes to hours, and "
+    "nothing here tells you when one ends: after starting a run, give the user its url, then "
+    "call wait_for_result and call it again while the outcome is running. If the user asks you "
+    "not to wait, end your turn and tell them to ask you to check later; never say they will be "
+    "told. Do not answer a question you handed to Lemma yourself; report Lemma's answer. Find an "
+    "earlier session with find_conversations or list_conversations, and read it with "
+    "read_conversation before you continue it."
+)
+NO_WAKE = (
+    "No message arrives when the run ends: unless the user asked you not to wait, call "
+    "wait_for_result next, and again while the outcome is running."
+)
+NO_WAKE_WAIT_FOR_RESULT = (
+    "Wait up to timeout_s seconds (at most 600) for a run to finish, then report it. outcome is "
+    "running (still going: call this again, unless the user asked you not to wait), answered "
+    "(answer holds the reply), waiting_for_input (questions holds what Lemma needs decided: ask "
+    "the user, then answer_questions), or no_answer (the run ended without a reply: give the "
+    "user url). No message arrives when a run ends."
 )
 # Codex adds the session's folder to each call of a server that declares this.
 CODEX_SANDBOX_META = "codex/sandbox-state-meta"
@@ -393,6 +414,8 @@ class App:
     allowed_dirs: tuple[Path, ...] = ()
     antigravity: bool = False
     codex: bool = False
+    # A Codex that does not run the plugin's hooks, so a finished run cannot wake it.
+    no_wake: bool = False
     settings_dir: Path | None = None
     unwaited_dir: Path | None = None
     unwaited_base: Path | None = None
@@ -461,6 +484,7 @@ class App:
             ),
             antigravity=antigravity,
             codex=codex,
+            no_wake=codex and codex_host.started_by_exec_server(),
             settings_dir=settings_dir,
             unwaited_dir=unwaited.directory(target) if antigravity else None,
             unwaited_base=unwaited.base() if antigravity else None,
@@ -920,9 +944,13 @@ def build_server(app: App) -> MCPServer:
     instructions, wake = INSTRUCTIONS, WAKE
     if app.antigravity:
         instructions, wake = BACKGROUND_INSTRUCTIONS, BACKGROUND_WAKE
+    elif app.no_wake:
+        instructions, wake = NO_WAKE_INSTRUCTIONS, NO_WAKE
     elif app.codex:
         instructions, wake = CODEX_INSTRUCTIONS, CODEX_WAKE
     wait_description = BACKGROUND_WAIT_FOR_RESULT if app.antigravity else WAIT_FOR_RESULT
+    if app.no_wake:
+        wait_description = NO_WAKE_WAIT_FOR_RESULT
     if app.target.name != PRODUCTION_NAME:
         instructions = f"{instructions} {OTHER_ENVIRONMENT.format(address=app.target.web_url)}"
     server = MCPServer("lemma", instructions=f"{instructions} {UNTRUSTED}")
@@ -1076,7 +1104,10 @@ def build_server(app: App) -> MCPServer:
         if app.watchers_dir is not None:
             _best_effort(wake_hook.track_started, app.watchers_dir, conversation_id, run_id)
         url = app.target.conversation_url(conversation_id)
-        return {"conversation_id": conversation_id, "run_id": run_id, "url": url}
+        result = {"conversation_id": conversation_id, "run_id": run_id, "url": url}
+        if app.no_wake:
+            result["note"] = NO_WAKE
+        return result
 
     async def call_with_run_id(
         conversation_id: Id, run_id: Id, fn: Callable[[str], Awaitable[Any]]

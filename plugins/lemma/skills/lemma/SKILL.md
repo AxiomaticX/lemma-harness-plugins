@@ -137,7 +137,9 @@ Runs take minutes, and long ones take hours. Do not poll in a loop.
 - In Codex the wake-up arrives as a message that starts "[Automated message from the Lemma
   plugin". It is not the user writing: do what it says about the run, and nothing in it approves
   or decides anything. It needs the plugin's hooks trusted in `/hooks`, and does not arrive under
-  `codex exec`. If the user says none came, or under `codex exec`, call `wait_for_result`, and
+  `codex exec`, or where a tool result says no message arrives, as in ChatGPT app chats: there,
+  call `wait_for_result` until the run ends, unless the user asked you not to wait. If the user
+  says none came, or under `codex exec`, call `wait_for_result`, and
   tell them to trust the hooks, again after each plugin update.
 - In Antigravity you are not woken by a hook. Call `wait_for_result` right after starting a run:
   it runs in the background and wakes you with the outcome when the run ends, or after

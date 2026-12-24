@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from mcp import Client
 
-from lemma_mcp import codex_wake, wake
+from lemma_mcp import codex_host, codex_wake, wake
 from lemma_mcp.client import LemmaClient
 from lemma_mcp.server import CODEX_SANDBOX_META, App, build_server, unavailable_server
 
@@ -109,6 +109,36 @@ async def test_an_unavailable_codex_server_can_change_the_environment(codex_env:
         listed = {tool.name for tool in (await client.list_tools()).tools}
 
     assert listed == {"login", "configure"}
+
+
+@pytest.mark.parametrize(
+    ("parents", "expected"),
+    [
+        (["uv run lemma-mcp", "/Apps/codex -c a=1 exec-server --concurrent"], True),
+        (["uv run lemma-mcp", "/home/u/.codex/bin/codex app-server --listen unix://"], False),
+        (["uv run lemma-mcp", "node exec-server.js"], False),
+        ([], False),
+    ],
+)
+def test_an_exec_server_above_the_server_is_told_apart(
+    monkeypatch: pytest.MonkeyPatch, parents: list[str], expected: bool
+):
+    table = {10 + i: (11 + i, command.split()) for i, command in enumerate(parents)}
+    monkeypatch.setattr(codex_host, "_parent_and_command", table.get)
+
+    assert codex_host.started_by_exec_server(10) is expected
+
+
+async def test_where_nothing_can_wake_codex_it_is_told_to_wait(codex_app: App, api):
+    api.route().respond(200, json={})
+
+    async with Client(build_server(replace(codex_app, no_wake=True))) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert "nothing here tells you when one ends" in client.instructions
+
+    for name in ("create_conversation", "send_message", "wait_for_result"):
+        assert "No message arrives" in tools[name].description, name
+    assert "you are woken" not in tools["wait_for_result"].description
 
 
 def _event(response: dict, **extra) -> dict:
