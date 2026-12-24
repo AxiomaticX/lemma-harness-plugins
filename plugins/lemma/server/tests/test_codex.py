@@ -169,6 +169,20 @@ def test_queue_tries_the_next_codex_when_one_cannot(monkeypatch: pytest.MonkeyPa
     assert ran[-1] == ["new", "queue", "--thread", "s1", "--message", "hello"]
 
 
+def test_the_chatgpt_apps_codex_is_found_when_no_other_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    bundled = tmp_path / codex_wake.APP_CODEX
+    bundled.parent.mkdir(parents=True)
+    bundled.touch()
+    monkeypatch.setattr(codex_wake, "APPLICATIONS", (tmp_path,))
+    monkeypatch.setattr(codex_wake.shutil, "which", lambda _: None)
+    monkeypatch.setattr(codex_wake.sys, "platform", "darwin")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
+
+    assert codex_wake.codex_commands() == [str(bundled)]
+
+
 def test_the_codex_manifest_points_at_files_that_exist_and_the_hook_matches_run_tools():
     manifest = json.loads((PLUGIN_ROOT / ".codex-plugin" / "plugin.json").read_text())
     for key in ("skills", "mcpServers", "hooks"):

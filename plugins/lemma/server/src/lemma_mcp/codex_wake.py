@@ -23,6 +23,9 @@ from .errors import LemmaError
 QUEUE_TIMEOUT_SECONDS = 60
 LOG_FILENAME = "wake.log"
 PREFIX = "[Automated message from the Lemma plugin, not typed by the user]"
+# The ChatGPT desktop app carries its own Codex, which is on no PATH.
+APP_CODEX = Path("ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+APPLICATIONS = (Path("/Applications"), Path.home() / "Applications")
 
 
 def message(line: str, conversation_id: str, run_id: str) -> str:
@@ -34,12 +37,13 @@ def message(line: str, conversation_id: str, run_id: str) -> str:
 
 
 def codex_commands() -> list[str]:
-    """Every Codex found that may be able to queue: the one on PATH, then the one the background
-    server runs, which the desktop app and an install off PATH still have."""
+    """Every Codex found that may be able to queue: the one on PATH, the one the background
+    server runs, which an install off PATH still has, then the ChatGPT app's own."""
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     name = "codex.exe" if os.name == "nt" else "codex"
     daemon = home / "packages" / "app-server-daemon" / "current" / "bin" / name
-    found = [shutil.which("codex"), str(daemon) if daemon.is_file() else None]
+    apps = [folder / APP_CODEX for folder in APPLICATIONS] if sys.platform == "darwin" else []
+    found = [shutil.which("codex"), *(str(path) for path in (daemon, *apps) if path.is_file())]
     return [command for command in found if command]
 
 
