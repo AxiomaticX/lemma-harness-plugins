@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,15 @@ from urllib.parse import urlsplit
 from . import wake
 from .auth import Session
 from .client import LemmaClient
-from .config import CODEX_DIRNAME, codex_dir, data_dir, resolve_target, state_dir
+from .config import (
+    CODEX_DIRNAME,
+    ENVIRONMENTS_DIRNAME,
+    PRODUCTION_NAME,
+    codex_dir,
+    data_dir,
+    resolve_target,
+    state_dir,
+)
 
 QUEUE_TIMEOUT_SECONDS = 60
 LOG_FILENAME = "wake.log"
@@ -112,6 +121,26 @@ def _environment_of(response: object) -> str:
     return f"{link.scheme}://{link.netloc}" if link.scheme == "https" and link.netloc else ""
 
 
+def _tracked_run(conversation_id: str, run_id: str) -> tuple[str, str] | None:
+    """The full id and environment of the session's live run that ``run_id`` names, as the server
+    recorded it, or None. A failed call reports neither: its input may hold a short id."""
+    root = data_dir()
+    folders = {PRODUCTION_NAME: root / CODEX_DIRNAME}
+    for folder in root.glob(f"{ENVIRONMENTS_DIRNAME}/*/{CODEX_DIRNAME}"):
+        folders[folder.parent.name] = folder
+    for name, folder in folders.items():
+        record = wake.watchers_dir(folder) / f"{conversation_id}.json"
+        try:
+            state = json.loads(record.read_text(encoding="utf-8"))
+            full_id = str(state.get("run_id") or "")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not state.get("done") and full_id.startswith(run_id):
+            # A folder named after an address has its port's ":" written as "-".
+            return full_id, re.sub(r"-(\d+)$", r":\1", name) if "." in name else name
+    return None
+
+
 def start_watcher(arguments: list[str]) -> None:
     """Run ``watch`` in a process of its own, which outlives the hook."""
     detached: dict = {"start_new_session": True}
@@ -134,8 +163,8 @@ def hook_main() -> None:
     response = event.get("tool_response")
     # A failed wait can still have replaced the run's watcher, as when saving output_file fails
     # after it, so it gets a new one. Another failed call started nothing.
-    waited = str(event.get("tool_name") or "").endswith("wait_for_result")
-    if isinstance(response, dict) and response.get("isError") and not waited:
+    failed = isinstance(response, dict) and bool(response.get("isError"))
+    if failed and not str(event.get("tool_name") or "").endswith("wait_for_result"):
         return
     found = wake.hook_run(event)
     if found is None:
@@ -144,8 +173,13 @@ def hook_main() -> None:
     if not all(wake.SAFE_ID.fullmatch(i) for i in (session_id, conversation_id, run_id)):
         return
     os.environ["LEMMA_HARNESS"] = "codex"
-    arguments = [session_id, conversation_id, run_id, str(window)]
     address = _environment_of(response)
+    if failed:
+        tracked = _tracked_run(conversation_id, run_id)
+        if tracked is None:
+            return
+        run_id, address = tracked
+    arguments = [session_id, conversation_id, run_id, str(window)]
     start_watcher([*arguments, address] if address else arguments)
 
 

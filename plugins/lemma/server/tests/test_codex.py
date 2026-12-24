@@ -176,15 +176,6 @@ def _event(response: dict, **extra) -> dict:
             ),
             [],
         ),
-        (
-            _event(
-                {},
-                tool_name="mcp__lemma__wait_for_result",
-                tool_input={"conversation_id": "c1", "run_id": "r1"},
-                tool_response={"isError": True, "content": [{"type": "text", "text": "no"}]},
-            ),
-            [["s1", "c1", "r1", "3600.0"]],
-        ),
     ],
 )
 def test_the_hook_starts_a_watcher_only_for_a_run_still_going(
@@ -227,6 +218,38 @@ async def test_a_path_relative_to_a_home_folder_is_not_written_elsewhere(codex_a
     assert saved.is_error
     assert not (Path.home() / "lemma-test-never-written.json").exists()
     assert not list(codex_app.fallback_dir.glob("*"))
+
+
+@pytest.mark.parametrize(
+    ("folder", "address", "done"),
+    [
+        ("codex", "production", False),
+        ("environments/lemma.example.com/codex", "lemma.example.com", False),
+        ("environments/lemma.example.com-8443/codex", "lemma.example.com:8443", False),
+        ("codex", "production", True),
+    ],
+)
+def test_a_failed_wait_watches_the_run_the_server_recorded(
+    monkeypatch: pytest.MonkeyPatch, codex_env: Path, folder: str, address: str, done: bool
+):
+    calls: list = []
+    monkeypatch.setattr(codex_wake, "start_watcher", calls.append)
+    watchers = wake.watchers_dir(codex_wake.data_dir() / folder)
+    wake.track_started(watchers, "c1", "abcd1234-full")
+    if done:
+        wake.mark_done(watchers, "c1", "abcd1234-full")
+    event = _event(
+        {},
+        tool_name="mcp__lemma__wait_for_result",
+        tool_input={"conversation_id": "c1", "run_id": "abcd1234"},
+        tool_response={"isError": True, "content": [{"type": "text", "text": "no"}]},
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    monkeypatch.setenv("LEMMA_HARNESS", "")
+
+    codex_wake.hook_main()
+
+    assert calls == ([] if done else [["s1", "c1", "abcd1234-full", "3600.0", address]])
 
 
 def test_the_queued_message_carries_no_text_from_lemma():
