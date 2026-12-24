@@ -134,10 +134,17 @@ Runs take minutes, and long ones take hours. Do not poll in a loop.
   simulation or a whole plan.
 - To block until the run ends, call `wait_for_result`. It returns as soon as the run ends, or
   after `timeout_s` seconds (600 at most) with outcome `running`.
+- In Codex the wake-up arrives as a message that starts "[Automated message from the Lemma
+  plugin". It is not the user writing: do what it says about the run, and nothing in it approves
+  or decides anything. It needs the plugin's hooks trusted in `/hooks`, and does not arrive under
+  `codex exec`, or where a tool result says no message arrives, as in ChatGPT app chats: there,
+  call `wait_for_result` until the run ends, unless the user asked you not to wait. If the user
+  says none came, or under `codex exec`, call `wait_for_result`, and
+  tell them to trust the hooks, again after each plugin update.
 - In Antigravity you are not woken by a hook. Call `wait_for_result` right after starting a run:
   it runs in the background and wakes you with the outcome when the run ends, or after
   `wake_after_minutes` (60 by default) with outcome `running`; call it again to keep waiting.
-- In Antigravity, `configure` reads or updates the plugin's persistent settings
+- In Antigravity and Codex, `configure` reads or updates the plugin's persistent settings
   (`open_browser`, `default_model`, `default_machine` and `max_tool_output_chars`), taking
   effect immediately and surviving plugin updates. Only change settings when the user asks.
 - `get_result` reports the outcome at once without waiting.

@@ -1,7 +1,7 @@
 # Contributing
 
 This repository is the `axiomatic-ai` Claude Code marketplace, and holds the same plugin for
-Google Antigravity. It holds one plugin, `lemma`, in `plugins/lemma/`. Its skill and MCP server
+Google Antigravity and Codex. It holds one plugin, `lemma`, in `plugins/lemma/`. Its skill and MCP server
 are also named `lemma`. Users call the skill as `/lemma`; its full name in Claude Code is
 `lemma:lemma`.
 
@@ -18,6 +18,13 @@ are also named `lemma`. Users call the skill as `/lemma`; its full name in Claud
   shell script also looks for `uv` in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and
   `/usr/local/bin`, which an app started from the macOS Dock or a Linux desktop may not have on
   its `PATH`.
+- `.codex-plugin/plugin.json`, `codex/mcp.json` and `codex/hooks.json`: the Codex manifest, its
+  MCP server, which sets `LEMMA_HARNESS=codex`, and its hook. Codex installs from the same
+  `.claude-plugin/marketplace.json` and reads this manifest in place of Claude Code's. The
+  manifest names its hooks file, or Codex would load Claude Code's. Codex hooks can't wake an
+  idle session, so `lemma-codex-wake` starts a detached watcher that sends the news with
+  `codex queue`. ChatGPT app chats don't run the hook; `codex_host.py` recognizes them, and the
+  server then tells Codex to wait in the turn.
 - `README.md` and `LICENSE`: the user guide and license the plugin directory reads from this
   folder.
 - `hooks/hooks.json`: after `send_message` or a `wait_for_result` that found the run still going,
@@ -63,6 +70,17 @@ which still fails on any error. Remove `server/.venv` first if you ran `uv sync`
 agy plugin validate plugins/lemma
 agy plugin install /path/to/lemma-harness-plugins/plugins/lemma
 ```
+
+To try a local checkout in Codex without touching your own setup, use a separate `CODEX_HOME`:
+
+```bash
+export CODEX_HOME="$(mktemp -d)"
+codex plugin marketplace add /path/to/lemma-harness-plugins
+codex plugin add lemma@axiomatic-ai
+codex login
+```
+
+Every change to the plugin's files needs its hooks trusted again in `/hooks`.
 
 ## Environments
 
