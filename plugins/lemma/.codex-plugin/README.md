@@ -22,8 +22,11 @@ codex plugin marketplace add AxiomaticX/lemma-harness-plugins
 codex plugin add lemma@axiomatic-ai
 ```
 
-Then, in Codex, run `/hooks` and trust Lemma's hook. Without it, Codex is not told when a run
-ends, and you have to ask it to check.
+Then, in the Codex CLI, run `/hooks` and trust Lemma's hook. Without it, Codex is not told when a
+run ends, and you have to ask it to check.
+
+The ChatGPT desktop app reads the same installation as the CLI. Quit the app completely and open
+it again after installing.
 
 The first start installs the server's dependencies. If Lemma's tools are missing, wait a minute
 and start a new session.
@@ -60,9 +63,20 @@ where Codex starts, wins over the file.
 Ask in your own words, such as "Ask Lemma to survey recent literature on perovskite solar cell
 stability". The first use opens your browser to sign in.
 
-Runs take minutes to hours. You can keep working, or leave the session idle: when the run ends, a
-message marked "Automated message from the Lemma plugin" arrives in the session and Codex reports
-what Lemma answered. `codex exec` ends before that, so there Codex waits for the run instead.
+Runs take minutes to hours. What happens when one ends depends on where you use Codex:
+
+| Where | When a run ends |
+|---|---|
+| Codex CLI | A message arrives in the session on its own, and Codex reports the answer. |
+| ChatGPT desktop app chat | Nothing arrives. Ask Codex to check the run, or ask it to wait. |
+| `codex exec` | It ends before the run does, so ask Codex to wait. |
+
+**In the Codex CLI**, you can keep working or leave the session idle. The message is marked
+"Automated message from the Lemma plugin". This needs Lemma's hook trusted in `/hooks`.
+
+**In a ChatGPT app chat**, the hook that sends the message does not run. Add "and wait for the
+result" to your request, and Codex holds the turn open until the run ends. Each wait lasts up to
+10 minutes, so a longer run takes several. Or ask later, such as "check the Lemma survey".
 
 ## Update or remove
 
@@ -81,7 +95,8 @@ codex plugin remove lemma@axiomatic-ai
 
 Ask Codex to change them, such as "set Lemma to not open the browser" or "set Lemma's environment
 to staging". The settings are open browser, default model, default machine, tool output cap and
-environment. A new environment applies once you quit Codex and open it again. `LEMMA_ENV`,
+environment. Turning off open browser stops each new session opening a tab; you still get its
+link. A new environment applies once you quit Codex and open it again. `LEMMA_ENV`,
 `LEMMA_OPEN_BROWSER`, `LEMMA_DEFAULT_MODEL`, `LEMMA_DEFAULT_MACHINE`,
 `LEMMA_MAX_TOOL_OUTPUT_CHARS` and `LEMMA_ALLOWED_DIRS` win over them when set where Codex starts.
 
