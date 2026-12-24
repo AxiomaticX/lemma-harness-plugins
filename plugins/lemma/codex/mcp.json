@@ -19,7 +19,9 @@
         "DISPLAY",
         "WAYLAND_DISPLAY",
         "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_RUNTIME_DIR"
+        "XDG_RUNTIME_DIR",
+        "SSH_CONNECTION",
+        "SSH_TTY"
       ],
       "startup_timeout_sec": 120,
       "tool_timeout_sec": 660

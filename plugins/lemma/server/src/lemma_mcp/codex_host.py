@@ -14,7 +14,7 @@ MAX_ANCESTORS = 4
 def _parent_and_command(pid: int) -> tuple[int, list[str]] | None:
     try:
         listed = subprocess.run(
-            ["ps", "-o", "ppid=,command=", "-p", str(pid)],
+            ["ps", "-ww", "-o", "ppid=,command=", "-p", str(pid)],
             capture_output=True,
             text=True,
             timeout=5,

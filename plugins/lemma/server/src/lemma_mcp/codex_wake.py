@@ -13,12 +13,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import wake
 from .auth import Session
 from .client import LemmaClient
-from .config import codex_dir, resolve_target, state_dir
-from .errors import LemmaError
+from .config import CODEX_DIRNAME, codex_dir, data_dir, resolve_target, state_dir
 
 QUEUE_TIMEOUT_SECONDS = 60
 LOG_FILENAME = "wake.log"
@@ -73,24 +73,34 @@ def _log(folder: Path, line: str) -> None:
         out.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
 
 
-def watch(session_id: str, conversation_id: str, run_id: str, window: float) -> None:
-    """Follow one run to its end, then tell the session."""
+def watch(
+    session_id: str, conversation_id: str, run_id: str, window: float, address: str = ""
+) -> None:
+    """Follow one run to its end, then tell the session. ``address`` is the environment the run
+    is in, which the saved choice no longer names once the user has changed it."""
+    folder = None
     try:
-        target = resolve_target(refresh=False, saved=True)
-    except LemmaError:
+        target = resolve_target(address or None, refresh=False, saved=True)
+        folder = codex_dir(target)
+        client = LemmaClient(Session(target, state_dir(target), interactive=False))
+        line = asyncio.run(
+            wake.follow(client, conversation_id, run_id, window, watchers=wake.watchers_dir(folder))
+        )
+    except Exception as e:  # nothing reads this process's output, so say it in the log
+        folder = folder or data_dir() / CODEX_DIRNAME
+        _log(folder, f"Could not follow run {run_id}: {e}")
         line = wake.stopped_line(conversation_id, run_id, "")
-        queue(session_id, message(line, conversation_id, run_id))
-        return
-    client = LemmaClient(Session(target, state_dir(target), interactive=False))
-    folder = codex_dir(target)
-    line = asyncio.run(
-        wake.follow(client, conversation_id, run_id, window, watchers=wake.watchers_dir(folder))
-    )
     if line is None:
         return
     failure = queue(session_id, message(line, conversation_id, run_id))
     if failure:
         _log(folder, f"Could not wake session {session_id} for run {run_id}: {failure}")
+
+
+def _environment_of(response: object) -> str:
+    """The web address of the environment a tool result's session link points into, or ""."""
+    link = urlsplit(str(wake.structured(response).get("url") or ""))
+    return f"{link.scheme}://{link.netloc}" if link.scheme == "https" and link.netloc else ""
 
 
 def start_watcher(arguments: list[str]) -> None:
@@ -112,6 +122,9 @@ def hook_main() -> None:
     """The PostToolUse hook: start a watcher if the call left a run going. It prints nothing."""
     event = json.load(sys.stdin)
     session_id = str(event.get("session_id") or "")
+    response = event.get("tool_response")
+    if isinstance(response, dict) and response.get("isError"):
+        return
     found = wake.hook_run(event)
     if found is None:
         return
@@ -119,12 +132,14 @@ def hook_main() -> None:
     if not all(wake.SAFE_ID.fullmatch(i) for i in (session_id, conversation_id, run_id)):
         return
     os.environ["LEMMA_HARNESS"] = "codex"
-    start_watcher([session_id, conversation_id, run_id, str(window)])
+    arguments = [session_id, conversation_id, run_id, str(window)]
+    address = _environment_of(response)
+    start_watcher([*arguments, address] if address else arguments)
 
 
 def main() -> None:
-    session_id, conversation_id, run_id, window = sys.argv[1:]
-    watch(session_id, conversation_id, run_id, float(window))
+    session_id, conversation_id, run_id, window, *address = sys.argv[1:]
+    watch(session_id, conversation_id, run_id, float(window), *address)
 
 
 if __name__ == "__main__":

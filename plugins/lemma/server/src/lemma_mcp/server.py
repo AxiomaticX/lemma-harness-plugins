@@ -114,10 +114,12 @@ BACKGROUND_WAKE = (
 )
 CODEX_INSTRUCTIONS = (
     "Lemma is Axiomatic's research and engineering agent. Start a session with "
-    "create_conversation, and continue it with send_message. Runs take minutes to hours; a "
-    "message from the Lemma plugin arrives in this session when a run ends, so carry on "
-    "meanwhile with other work, or end your turn. Do not answer a question you handed to Lemma "
-    "yourself; report Lemma's answer when the run ends. Find an earlier session with "
+    "create_conversation, and continue it with send_message. Runs take minutes to hours. A "
+    "message from the Lemma plugin arrives in this session when a run ends, but only once the "
+    "user has trusted the plugin's hooks in /hooks, and never under codex exec: there, call "
+    "wait_for_result until the run ends. Otherwise carry on with other work or end your turn, "
+    "saying that if no message comes they can ask you to check. Do not answer a question you "
+    "handed to Lemma yourself; report Lemma's answer. Find an earlier session with "
     "find_conversations or list_conversations, and read it with read_conversation before you "
     "continue it."
 )
@@ -179,6 +181,14 @@ BACKGROUND_WAIT_FOR_RESULT = (
     "(answer holds the reply), waiting_for_input (questions holds what Lemma needs decided: ask "
     "the user, then answer_questions), or no_answer (the run ended without a reply: give the "
     "user url)."
+)
+CODEX_WAIT_FOR_RESULT = (
+    "Wait up to timeout_s seconds (at most 600) for a run to finish, then report it. outcome is "
+    "running (still going), answered (answer holds the reply), waiting_for_input (questions "
+    "holds what Lemma needs decided: ask the user, then answer_questions), or no_answer (the run "
+    "ended without a reply: give the user url). If it is still running, a message arrives when "
+    "it ends, but only where the plugin's hooks are trusted in /hooks, and not under codex exec: "
+    "there, call this again."
 )
 ANSWER_QUESTIONS = (
     "Answer what a run stopped on: one entry per question, each with the question's id, approved "
@@ -676,6 +686,9 @@ class App:
         path = Path(raw).expanduser()
         base = next(iter((*workspace, *project)), None) or Path.cwd()
         path = (path if path.is_absolute() else base / path).resolve()
+        if self.codex:
+            # Codex's session folder can be the home folder, which is not to be allowed whole.
+            workspace = tuple(f for f in workspace if not _too_broad_to_remember(f))
         for root in (*workspace, *project, *self.allowed_dirs):
             root = root.expanduser().resolve()
             if path.is_relative_to(root):
@@ -821,8 +834,8 @@ def _codex_folders(ctx: Context) -> list[Root]:
     if not isinstance(cwd, str) or not cwd.startswith("file:"):
         return []
     folder = Path(url2pathname(urlparse(cwd).path))
-    # A home folder or above would allow every file the user has.
-    return [] if _too_broad_to_remember(folder) else [Root(uri=cwd)]
+    # Given even when too broad to allow: locate resolves relative paths against it.
+    return [Root(uri=cwd)] if folder.is_absolute() else []
 
 
 def _client_roots(ctx: Context) -> ListRoots | ListRootsResult:
@@ -951,6 +964,8 @@ def build_server(app: App) -> MCPServer:
     wait_description = BACKGROUND_WAIT_FOR_RESULT if app.antigravity else WAIT_FOR_RESULT
     if app.no_wake:
         wait_description = NO_WAKE_WAIT_FOR_RESULT
+    elif app.codex:
+        wait_description = CODEX_WAIT_FOR_RESULT
     if app.target.name != PRODUCTION_NAME:
         instructions = f"{instructions} {OTHER_ENVIRONMENT.format(address=app.target.web_url)}"
     server = MCPServer("lemma", instructions=f"{instructions} {UNTRUSTED}")

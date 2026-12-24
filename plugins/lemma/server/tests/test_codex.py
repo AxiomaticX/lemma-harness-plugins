@@ -158,6 +158,24 @@ def _event(response: dict, **extra) -> dict:
         (_event({"conversation_id": "c1", "run_id": "r1", "outcome": "answered"}), []),
         (_event({"conversation_id": "c1", "run_id": "r1"}, session_id=""), []),
         (_event({"conversation_id": "c1; rm", "run_id": "r1"}), []),
+        (
+            _event(
+                {
+                    "conversation_id": "c1",
+                    "run_id": "r1",
+                    "url": "https://lemma.example.com/en/lemma/c1",
+                }
+            ),
+            [["s1", "c1", "r1", "3600.0", "https://lemma.example.com"]],
+        ),
+        (
+            _event(
+                {},
+                tool_input={"conversation_id": "c1", "run_id": "r1"},
+                tool_response={"isError": True, "content": [{"type": "text", "text": "no"}]},
+            ),
+            [],
+        ),
     ],
 )
 def test_the_hook_starts_a_watcher_only_for_a_run_still_going(
@@ -172,6 +190,34 @@ def test_the_hook_starts_a_watcher_only_for_a_run_still_going(
 
     assert calls == started
     assert capsys.readouterr().out == ""
+
+
+def test_a_run_that_cannot_be_followed_is_logged_and_still_reported(
+    monkeypatch: pytest.MonkeyPatch, codex_env: Path
+):
+    queued: list = []
+    monkeypatch.setattr(codex_wake, "queue", lambda *a: queued.append(a) or "no codex")
+
+    codex_wake.watch("s1", "c1", "r1", 1.0, "not-an-environment")
+
+    assert queued[0][0] == "s1"
+    log = next(codex_env.rglob("wake.log")).read_text()
+    assert "Could not follow run r1" in log
+    assert "Could not wake session s1" in log
+
+
+async def test_a_path_relative_to_a_home_folder_is_not_written_elsewhere(codex_app: App, api):
+    api.route().respond(200, json={"conversations": []})
+    meta = {CODEX_SANDBOX_META: {"sandboxCwd": Path.home().as_uri()}}
+
+    async with Client(build_server(codex_app)) as client:
+        saved = await client.call_tool(
+            "list_conversations", {"output_file": "lemma-test-never-written.json"}, meta=meta
+        )
+
+    assert saved.is_error
+    assert not (Path.home() / "lemma-test-never-written.json").exists()
+    assert not list(codex_app.fallback_dir.glob("*"))
 
 
 def test_the_queued_message_carries_no_text_from_lemma():
