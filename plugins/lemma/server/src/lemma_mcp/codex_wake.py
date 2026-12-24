@@ -6,6 +6,7 @@ with ``codex queue``. Codex treats a queued message as the user's own, so it car
 wording and ids, never text from Lemma."""
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -26,13 +27,19 @@ PREFIX = "[Automated message from the Lemma plugin, not typed by the user]"
 # The ChatGPT desktop app carries its own Codex, which is on no PATH.
 APP_CODEX = Path("ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 APPLICATIONS = (Path("/Applications"), Path.home() / "Applications")
+# The only outcomes of an ended run that may appear in a queued message.
+OUTCOMES = ("answered", "waiting_for_input", "no_answer")
 
 
 def message(line: str, conversation_id: str, run_id: str) -> str:
-    """What to queue for the watcher's ``line``. Why a wait stopped can quote a server, so it is
-    left for get_result to report as a tool result."""
+    """What to queue for the watcher's ``line``. Why a wait stopped can quote a server, and so can
+    an outcome it made up, so both are left for get_result to report as a tool result."""
     if line.startswith("Stopped waiting"):
         line = wake.stopped_line(conversation_id, run_id, "call get_result to see why.")
+    elif " finished: " in line and line not in {
+        wake.finished_line(conversation_id, run_id, outcome) for outcome in OUTCOMES
+    }:
+        line = wake.finished_line(conversation_id, run_id, "outcome not recognized")
     return f"{PREFIX} {line}"
 
 
@@ -68,9 +75,11 @@ def queue(session_id: str, text: str) -> str:
 
 
 def _log(folder: Path, line: str) -> None:
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / LOG_FILENAME).open("a", encoding="utf-8") as out:
-        out.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
+    # A log that cannot be written must not stop the message that follows it.
+    with contextlib.suppress(OSError):
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / LOG_FILENAME).open("a", encoding="utf-8") as out:
+            out.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
 
 
 def watch(
@@ -123,7 +132,10 @@ def hook_main() -> None:
     event = json.load(sys.stdin)
     session_id = str(event.get("session_id") or "")
     response = event.get("tool_response")
-    if isinstance(response, dict) and response.get("isError"):
+    # A failed wait can still have replaced the run's watcher, as when saving output_file fails
+    # after it, so it gets a new one. Another failed call started nothing.
+    waited = str(event.get("tool_name") or "").endswith("wait_for_result")
+    if isinstance(response, dict) and response.get("isError") and not waited:
         return
     found = wake.hook_run(event)
     if found is None:
