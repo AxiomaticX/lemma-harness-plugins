@@ -91,6 +91,7 @@ Ask Claude in your own words. For example:
 - "Send `data/sweep.csv` to Lemma and have it fit the resonance peaks. Download the plots when
   it is done."
 - "Have Lemma check the references in `paper.pdf`."
+- "Have Lemma prove Theorem 1 of `paper.pdf` in Lean."
 - "Ask Lemma to plan a simulation of this waveguide, but don't run anything until I approve the
   plan."
 
@@ -111,6 +112,13 @@ continue the same session with follow-up questions.
 literature, making a paper interactive, verifying a paper's references, and simulating a device.
 Ask Claude which workflows are available, or describe the job and Claude picks the matching
 one. Claude asks you for any required input it does not have.
+
+**Prove a paper's result.** Ask Claude to prove a theorem or derivation from a paper, and Lemma
+writes the proof in Lean 4, a language in which a computer checks every step. Claude first agrees
+with you what to prove, which score is good enough and how many rounds to spend. A separate Lemma
+session then reviews each version against the paper. You get the proof, what it does not cover, and
+any errors found in the paper. Lean runs in Lemma, so you don't need to install it. A small claim
+can take an hour per round, a full paper many hours.
 
 **Plan before running.** In plan mode, Lemma drafts a plan with its tasks and any questions it
 has, and nothing runs until you approve the plan. Through Claude you can answer the questions,
