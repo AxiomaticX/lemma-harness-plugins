@@ -67,8 +67,8 @@ Download the project's zip and `SPEC.md`. Before you pay for a review, read them
 - The definitions and main theorems say what the paper says. A counterexample must hold for every
   reasonable reading of the paper.
 
-Send clear mistakes back in the same session first. Then download the zip and `SPEC.md` again and check
-them, so that the review gets the corrected version.
+Send clear mistakes back in the same session first. Then download the zip and `SPEC.md` into a new
+folder, since a download never overwrites a file, and check them. Use these files for the review.
 
 ## 4. Have it reviewed
 
