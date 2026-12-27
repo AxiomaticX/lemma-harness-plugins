@@ -96,7 +96,7 @@ Ask Claude in your own words. For example:
   plan."
 
 To make sure Claude uses Lemma, start the request with `/lemma`, such as `/lemma survey recent
-literature on perovskite solar cell stability`.
+literature on perovskite solar cell stability`. For a proof, start it with `/lemma:prove-paper`.
 
 Claude writes the brief for Lemma, sends it, and gives you the session link. Runs take
 minutes, and long ones take hours. You can keep working with Claude in the meantime: Claude is
