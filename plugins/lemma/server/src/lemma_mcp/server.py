@@ -130,8 +130,9 @@ WAIT_FOR_RESULT = (
     "Wait up to timeout_s seconds (at most 600) for a run to finish, then report it. outcome is "
     "running (still going), answered (answer holds the reply), waiting_for_input (questions "
     "holds what Lemma needs decided: ask the user, then answer_questions), or no_answer (the run "
-    "ended without a reply: give the user url). If it is still running, you are woken when it "
-    "ends or after wake_after_minutes, as for send_message; pass timeout_s=0 to only arm that."
+    "ended without a reply: give the user url, and reason when Lemma gave one). If it is still "
+    "running, you are woken when it ends or after wake_after_minutes, as for send_message; pass "
+    "timeout_s=0 to only arm that."
 )
 BACKGROUND_WAIT_FOR_RESULT = (
     "Wait in the background for a run to finish (up to wake_after_minutes, default 60, or "
@@ -139,7 +140,7 @@ BACKGROUND_WAIT_FOR_RESULT = (
     "call wait_for_result again, with wake_after_minutes higher if it will take hours), answered "
     "(answer holds the reply), waiting_for_input (questions holds what Lemma needs decided: ask "
     "the user, then answer_questions), or no_answer (the run ended without a reply: give the "
-    "user url)."
+    "user url, and reason when Lemma gave one)."
 )
 ANSWER_QUESTIONS = (
     "Answer what a run stopped on: one entry per question, each with the question's id, approved "
@@ -986,12 +987,13 @@ def build_server(app: App) -> MCPServer:
         return register
 
     def outcome(conversation_id: Id, ended: runs.RunResult) -> dict[str, Any]:
-        return {
+        found = {
             "outcome": ended.outcome,
             "answer": ended.answer,
             "questions": list(ended.questions),
             "url": app.target.conversation_url(conversation_id),
         }
+        return found | {"reason": ended.reason} if ended.reason else found
 
     def unwaited_run(caller: str | None, conversation_id: str, run_id: str) -> None:
         if app.unwaited_dir is not None and caller:

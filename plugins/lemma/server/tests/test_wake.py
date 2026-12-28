@@ -83,6 +83,29 @@ async def test_a_run_that_ends_wakes_claude_with_its_outcome(monkeypatch):
     assert await wake.follow(None, "c1", "r1", 3600) == wake.finished_line("c1", "r1", "answered")
 
 
+async def test_a_run_that_failed_wakes_claude_with_lemmas_reason_quoted(monkeypatch):
+    async def fake_wait(*_args):
+        return RunResult("no_answer", None, reason='The model is "overloaded".')
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+
+    assert await wake.follow(None, "c1", "r1", 3600) == (
+        "Lemma run r1 in session c1 finished: no_answer. Read it with get_result. "
+        'Lemma\'s reason: "The model is \\"overloaded\\"."'
+    )
+
+
+async def test_a_run_that_ended_without_a_reason_wakes_claude_as_before(monkeypatch):
+    async def fake_wait(*_args):
+        return RunResult("no_answer", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+
+    assert await wake.follow(None, "c1", "r1", 3600) == (
+        "Lemma run r1 in session c1 finished: no_answer. Read it with get_result."
+    )
+
+
 async def test_a_run_still_going_at_the_end_of_the_window_says_so(monkeypatch):
     async def fake_wait(*_args):
         return RunResult("running", None)

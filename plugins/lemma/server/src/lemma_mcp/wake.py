@@ -179,11 +179,15 @@ def _structured(response: Any) -> dict[str, Any]:
     return {}
 
 
-def finished_line(conversation_id: str, run_id: str, outcome: str) -> str:
-    return (
+def finished_line(
+    conversation_id: str, run_id: str, outcome: str, reason: str | None = None
+) -> str:
+    line = (
         f"Lemma run {run_id} in session {conversation_id} finished: {outcome}. "
         "Read it with get_result."
     )
+    # Quoted, so Lemma's text cannot be read as part of this line.
+    return f"{line} Lemma's reason: {json.dumps(reason, ensure_ascii=False)}" if reason else line
 
 
 def still_running_line(conversation_id: str, run_id: str, seconds: float) -> str:
@@ -270,7 +274,7 @@ async def follow(
     if ended.outcome != RUNNING:
         if watchers is not None:
             mark_done(watchers, conversation_id, run_id)
-        return finished_line(conversation_id, run_id, ended.outcome)
+        return finished_line(conversation_id, run_id, ended.outcome, ended.reason)
     return still_running_line(conversation_id, run_id, window)
 
 
