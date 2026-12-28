@@ -86,10 +86,10 @@ def track_started(
         if origin:
             origin["told"] = False
         write_json_atomic(path, {"run_id": run_id, "done": False, "watcher": None, **origin})
-    _remove_old(root)
+    remove_old(root)
 
 
-def _remove_old(root: Path) -> None:
+def remove_old(root: Path) -> None:
     """Remove the records nothing has touched for a month, so they don't pile up."""
     for path in root.glob("*.json"):
         with contextlib.suppress(OSError):
@@ -98,7 +98,8 @@ def _remove_old(root: Path) -> None:
 
 
 def forget(path: Path) -> None:
-    for each in (path, path.with_suffix(".watching"), path.with_suffix(".lock")):
+    """Remove a session's files, its lock last: whoever waits for that then starts anew."""
+    for each in (path, *_watching_files(path), path.with_suffix(".lock")):
         with contextlib.suppress(OSError):  # Windows keeps a file that is open
             each.unlink(missing_ok=True)
 
@@ -117,12 +118,18 @@ def mark_done(root: Path, conversation_id: str, run_id: str, *, told: bool = Tru
         write_json_atomic(path, {"run_id": run_id, "done": True, "watcher": None, **origin})
 
 
-def _start_watching(path: Path) -> None:
+def _watching_files(path: Path) -> list[Path]:
+    return list(path.parent.glob(f"{path.stem}.*.watching"))
+
+
+def _start_watching(path: Path, token: str) -> None:
     """Hold a lock for as long as this process lives, to show that it follows the run. The file is
-    made anew, as a watcher this one supersedes may hold the old one for minutes more."""
-    watching = path.with_suffix(".watching")
+    its own, as a watcher this one supersedes may hold an earlier one for minutes more."""
+    for earlier in _watching_files(path):
+        with contextlib.suppress(OSError):  # Windows keeps a file that is open
+            earlier.unlink(missing_ok=True)
+    watching = path.with_suffix(f".{token}.watching")
     with contextlib.suppress(OSError):
-        watching.unlink(missing_ok=True)
         lock = FileLock(watching, timeout=0)
         lock.acquire()
         _watching[watching] = lock
@@ -130,14 +137,13 @@ def _start_watching(path: Path) -> None:
 
 def is_watched(path: Path) -> bool:
     """Whether a live process, in this window or another, is following the session's run."""
-    watching = path.with_suffix(".watching")
-    if not watching.exists():
-        return False
-    try:
-        with FileLock(watching, timeout=0):
-            return False
-    except OSError:
-        return True
+    for watching in _watching_files(path):
+        try:
+            with FileLock(watching, timeout=0):
+                pass
+        except OSError:
+            return True
+    return False
 
 
 def claim(root: Path, conversation_id: str, run_id: str, token: str) -> bool:
@@ -156,7 +162,7 @@ def claim(root: Path, conversation_id: str, run_id: str, token: str) -> bool:
         if state.get("run_id") == run_id and "held_until" in state:
             claimed["held_until"] = state["held_until"]
         write_json_atomic(path, claimed)
-        _start_watching(path)
+        _start_watching(path, token)
         return True
 
 

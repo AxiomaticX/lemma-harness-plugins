@@ -252,8 +252,9 @@ saved to `workspace/` in the plugin's data folder.
 - **Writes locally:** files you ask Claude to download, into the folders listed under "Which local
   files Lemma can reach", each written first as a `.part` file beside it; the refresh token, in the
   OS keychain; in `~/.lemma-mcp`, a sign-in lock file and a record of each run with its project
-  folder, removed after 30 days; and under `~/.lemma-mcp/environments` the
-  settings of any Lemma of your own; output Claude saves with `output_file`; and the Python
+  folder, removed once it is over 30 days old, but no sooner than the next time you start a run
+  or the plugin checks for ended ones; and under `~/.lemma-mcp/environments` the settings of any
+  Lemma of your own; output Claude saves with `output_file`; and the Python
   environment, in `server/.venv` in the installed plugin and in `uv`'s cache.
 
 Nothing else is sent anywhere.

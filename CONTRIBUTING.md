@@ -34,15 +34,17 @@ All file transfer goes through `server/src/lemma_mcp/client/files.py`.
 ### Which runs the user still has to hear about
 
 The server records each run in `~/.lemma-mcp/watchers`, one file per session, with the project it
-started in and `told`: whether its end reached Claude or the user. `told` is set only after the
-line was printed. The hook that waits on a run holds a lock on the `.watching` file beside it for
-as long as it lives. Closing Claude Code ends that hook with SIGTERM; if Claude Code is killed the
-hook lives on until the run ends, then finds nobody to print to. Either way the lock goes and
-`told` stays false, so the next start in that project asks Lemma and tells the user once.
+started in and `told`: whether its end reached Claude or the user. `told` is set when
+`wait_for_result` or `get_result` returns the ended run, or once a hook has printed its line. The
+hook that waits on a run holds a lock on a `.watching` file of its own beside it for as long as it
+lives. Closing Claude Code ends that hook with SIGTERM; if Claude Code is killed the hook lives on
+until the run ends, then finds nobody to print to. Either way the lock goes and `told` stays false,
+so the next start in that project asks Lemma and tells the user once.
 
 `scripts/catch-up` runs at every start, so it starts Python only when a record says `"told": false`.
-It never opens a sign-in page, and says nothing when signed out or offline. Records nothing has
-touched for 30 days are removed when a run starts.
+It never opens a sign-in page, and says nothing when signed out or offline. It skips `claude -p` and
+Agent SDK scripts, where no user sees the line. Records nothing has touched for 30 days are removed
+when a run starts, and whenever `scripts/catch-up` does start Python.
 
 ## Develop
 

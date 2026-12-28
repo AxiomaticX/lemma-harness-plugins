@@ -18,7 +18,14 @@ import httpx
 from .auth import Session
 from .client import LemmaClient
 from .client.runs import RUNNING, result
-from .config import Target, resolve_target, state_dir, write_json_atomic
+from .config import (
+    ENVIRONMENTS_DIRNAME,
+    Target,
+    data_dir,
+    resolve_target,
+    state_dir,
+    write_json_atomic,
+)
 from .errors import LemmaError, NotFoundError
 from .wake import (
     SAFE_ID,
@@ -29,6 +36,7 @@ from .wake import (
     forget,
     is_held,
     is_watched,
+    remove_old,
     watchers_dir,
 )
 
@@ -80,7 +88,10 @@ async def _check(client: LemmaClient, root: Path, run: Ended) -> Ended:
         async with asyncio.timeout(CHECK_SECONDS):
             now = await result(client, run.conversation_id, run.run_id)
     except NotFoundError:
-        forget(root / f"{run.conversation_id}.json")
+        path = root / f"{run.conversation_id}.json"
+        with contextlib.suppress(OSError), _state_lock(path):  # else it is tried again next time
+            if _read_state(path).get("run_id") == run.run_id:  # not a newer run
+                forget(path)
         return run
     except Exception as e:
         print(f"lemma-catch-up: {run.run_id} was not read: {e!r}", file=sys.stderr)
@@ -152,6 +163,9 @@ def _output(target: Target, ended: list[Ended]) -> str:
 
 
 def main() -> None:
+    # Every environment's, as any untold run there makes scripts/catch-up start this.
+    for root in (data_dir(), *(data_dir() / ENVIRONMENTS_DIRNAME).glob("*")):
+        remove_old(watchers_dir(root))
     project = os.environ.get("CLAUDE_PROJECT_DIR")
     if not project:
         return

@@ -19,7 +19,8 @@ RUN_URL = "https://api.test/conversations/{}/runs/{}"
 
 
 @pytest.fixture
-def root(session, tmp_path: Path) -> Path:
+def root(session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(wake, "_watching", {})
     return wake.watchers_dir(tmp_path)
 
 
@@ -153,7 +154,16 @@ async def test_silent_about_a_run_claude_already_read(client, api, root):
     assert not route.called
 
 
-async def test_silent_about_a_run_another_window_is_following(client, api, root):
+@pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
+async def test_silent_about_a_run_another_window_is_following(
+    client, api, root, monkeypatch, windows
+):
+    def refuse(path: Path, **_kwargs) -> None:
+        if path.exists():
+            raise PermissionError(f"{path} is open")
+
+    if windows:  # it doesn't remove a file another process has open
+        monkeypatch.setattr(Path, "unlink", refuse)
     route = ended(api, "c1", "r1")
     wake.track_started(root, "c1", "r1", PROJECT)
     assert wake.claim(root, "c1", "r1", "older")
@@ -241,6 +251,18 @@ async def test_a_run_lemma_no_longer_has_is_forgotten(client, api, root):
     assert list(root.iterdir()) == []
 
 
+async def test_a_newer_run_is_kept_when_lemma_no_longer_has_the_one_before(client, api, root):
+    def superseded(_request) -> httpx.Response:
+        wake.track_started(root, "c1", "r2", PROJECT)
+        return httpx.Response(404)
+
+    api.get(RUN_URL.format("c1", "r1")).mock(side_effect=superseded)
+    wake.track_started(root, "c1", "r1", PROJECT)
+
+    assert await said(client, root) is None
+    assert [run.run_id for run in catch_up.untold(root, PROJECT)] == ["r2"]
+
+
 def test_waiting_again_keeps_where_and_when_the_run_started(root):
     wake.track_started(root, "c1", "r1", PROJECT)
     (before,) = catch_up.untold(root, PROJECT)
@@ -259,6 +281,22 @@ def test_records_untouched_for_a_month_are_removed_when_a_run_starts(root):
     wake.track_started(root, "new", "r1", PROJECT)
 
     assert {p.stem for p in root.iterdir()} == {"recent", "new"}
+
+
+def test_a_start_clears_old_records_of_every_project_and_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("LEMMA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", PROJECT)
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("LEMMA_ENV", raising=False)
+    month_ago = time.time() - wake.KEEP_SECONDS - 60
+    for home in (tmp_path, tmp_path / "environments" / "lemma.example.com"):
+        old = wake.watchers_dir(home)
+        wake.track_started(old, "c1", "r1", "/work/other")
+        os.utime(old / "c1.json", (month_ago, month_ago))
+
+    catch_up.main()
+
+    assert not list(tmp_path.rglob("c1.*"))
 
 
 def _start(tmp_path: Path, **env: str) -> str:
@@ -289,7 +327,9 @@ def test_the_script_starts_python_only_when_a_run_is_untold(tmp_path, home):
     assert _start(tmp_path) == ""
 
 
-def test_the_script_is_silent_in_a_run_nobody_watches(tmp_path):
+@pytest.mark.parametrize("entrypoint", ["sdk-cli", "sdk-ts", "sdk-py"])
+def test_the_script_is_silent_in_a_run_nobody_watches(tmp_path, entrypoint):
     wake.track_started(wake.watchers_dir(tmp_path / ".lemma-mcp"), "c1", "r1", PROJECT)
 
-    assert _start(tmp_path, CLAUDE_CODE_ENTRYPOINT="sdk-cli") == ""
+    assert _start(tmp_path, CLAUDE_CODE_ENTRYPOINT=entrypoint) == ""
+    assert _start(tmp_path, CLAUDE_CODE_ENTRYPOINT="claude-vscode") != ""
