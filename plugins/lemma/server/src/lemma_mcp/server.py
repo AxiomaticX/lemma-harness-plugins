@@ -1001,7 +1001,13 @@ def build_server(app: App) -> MCPServer:
         _best_effort(app.remember_run, conversation_id, run_id)
         unwaited_run(caller, conversation_id, run_id)
         if app.watchers_dir is not None:
-            _best_effort(wake_hook.track_started, app.watchers_dir, conversation_id, run_id)
+            _best_effort(
+                wake_hook.track_started,
+                app.watchers_dir,
+                conversation_id,
+                run_id,
+                app.project_dir,
+            )
         url = app.target.conversation_url(conversation_id)
         return {"conversation_id": conversation_id, "run_id": run_id, "url": url}
 
@@ -1395,12 +1401,11 @@ def build_server(app: App) -> MCPServer:
             renewing = asyncio.create_task(keep_held())
             try:
                 ended = await runs.wait(app.client, conversation_id, full, timeout)
-                settle = (
-                    wake_hook.track_started
-                    if ended.outcome == runs.RUNNING
-                    else wake_hook.mark_done
-                )
-                _best_effort(settle, app.watchers_dir, conversation_id, full)
+                record = (app.watchers_dir, conversation_id, full)
+                if ended.outcome == runs.RUNNING:
+                    _best_effort(wake_hook.track_started, *record, app.project_dir)
+                else:
+                    _best_effort(wake_hook.mark_done, *record)
                 return ended
             finally:
                 renewing.cancel()

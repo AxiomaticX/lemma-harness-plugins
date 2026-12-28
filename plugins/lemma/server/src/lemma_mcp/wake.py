@@ -1,11 +1,14 @@
 """The background hook that wakes Claude when a run it started, or waited on, ends."""
 
 import asyncio
+import contextlib
 import json
+import os
 import re
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +34,11 @@ WAKE_CLAUDE = 2
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 LOCK_TIMEOUT_SECONDS = 5
 HOLD_POLL_SECONDS = 1.0
+KEEP_SECONDS = 30 * 24 * 3600
+
+# The locks this process holds on the runs it follows. Nothing releases them: the system does when
+# the process ends, however it ends, so a lock that is held means someone is still following.
+_watching: dict[Path, FileLock] = {}
 
 
 def watchers_dir(base: Path | None = None) -> Path:
@@ -56,18 +64,48 @@ def _state_lock(path: Path) -> FileLock:
     return FileLock(path.with_suffix(".lock"), timeout=LOCK_TIMEOUT_SECONDS)
 
 
-def track_started(root: Path, conversation_id: str, run_id: str) -> None:
-    """Record ``run_id`` as the session's active run, superseding any earlier watcher."""
+def _origin(state: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Where and when ``run_id`` started and whether its end was told, as far as recorded."""
+    if state.get("run_id") != run_id:
+        return {}
+    return {key: state[key] for key in ("project", "started_at", "told") if key in state}
+
+
+def track_started(
+    root: Path, conversation_id: str, run_id: str, project: str | Path | None = None
+) -> None:
+    """Record ``run_id`` as the session's active run, superseding any earlier watcher. With the
+    ``project`` it was started in, the user is told at a later start there if it ends unheard."""
     path = _state_file(root, conversation_id)
     if path is None:
         return
     with _state_lock(path):
-        write_json_atomic(path, {"run_id": run_id, "done": False, "watcher": None})
+        origin = _origin(_read_state(path), run_id)
+        if not origin and project is not None:
+            origin = {"project": os.path.realpath(project), "started_at": time.time()}
+        if origin:
+            origin["told"] = False
+        write_json_atomic(path, {"run_id": run_id, "done": False, "watcher": None, **origin})
+    _remove_old(root)
 
 
-def mark_done(root: Path, conversation_id: str, run_id: str) -> None:
+def _remove_old(root: Path) -> None:
+    """Remove the records nothing has touched for a month, so they don't pile up."""
+    for path in root.glob("*.json"):
+        with contextlib.suppress(OSError):
+            if time.time() - path.stat().st_mtime > KEEP_SECONDS:
+                forget(path)
+
+
+def forget(path: Path) -> None:
+    for each in (path, path.with_suffix(".watching"), path.with_suffix(".lock")):
+        with contextlib.suppress(OSError):  # Windows keeps a file that is open
+            each.unlink(missing_ok=True)
+
+
+def mark_done(root: Path, conversation_id: str, run_id: str, *, told: bool = True) -> None:
     """Dismiss any watcher for ``run_id`` once its outcome is known, without clobbering a newer
-    run."""
+    run. ``told=False`` when Claude has yet to hear of it."""
     path = _state_file(root, conversation_id)
     if path is None:
         return
@@ -75,7 +113,31 @@ def mark_done(root: Path, conversation_id: str, run_id: str) -> None:
         state = _read_state(path)
         if state and state.get("run_id") != run_id:
             return
-        write_json_atomic(path, {"run_id": run_id, "done": True, "watcher": None})
+        origin = _origin(state, run_id) | ({"told": True} if told else {})
+        write_json_atomic(path, {"run_id": run_id, "done": True, "watcher": None, **origin})
+
+
+def _start_watching(path: Path) -> None:
+    """Hold a lock for as long as this process lives, to show that it follows the run. The file is
+    made anew, as a watcher this one supersedes may hold the old one for minutes more."""
+    watching = path.with_suffix(".watching")
+    with contextlib.suppress(OSError):
+        watching.unlink(missing_ok=True)
+        lock = FileLock(watching, timeout=0)
+        lock.acquire()
+        _watching[watching] = lock
+
+
+def is_watched(path: Path) -> bool:
+    """Whether a live process, in this window or another, is following the session's run."""
+    watching = path.with_suffix(".watching")
+    if not watching.exists():
+        return False
+    try:
+        with FileLock(watching, timeout=0):
+            return False
+    except OSError:
+        return True
 
 
 def claim(root: Path, conversation_id: str, run_id: str, token: str) -> bool:
@@ -90,10 +152,11 @@ def claim(root: Path, conversation_id: str, run_id: str, token: str) -> bool:
             return False
         if state.get("run_id") not in (None, run_id) and not state.get("done"):
             return False
-        claimed = {"run_id": run_id, "done": False, "watcher": token}
+        claimed = {"run_id": run_id, "done": False, "watcher": token, **_origin(state, run_id)}
         if state.get("run_id") == run_id and "held_until" in state:
             claimed["held_until"] = state["held_until"]
         write_json_atomic(path, claimed)
+        _start_watching(path)
         return True
 
 
@@ -269,9 +332,31 @@ async def follow(
         return stopped_line(conversation_id, run_id, failure)
     if ended.outcome != RUNNING:
         if watchers is not None:
-            mark_done(watchers, conversation_id, run_id)
+            mark_done(watchers, conversation_id, run_id, told=False)
         return finished_line(conversation_id, run_id, ended.outcome)
     return still_running_line(conversation_id, run_id, window)
+
+
+def _say(line: str) -> None:
+    print(line, flush=True)
+
+
+def tell(
+    root: Path, conversation_id: str, run_id: str, line: str, *, say: Callable[[str], None] = _say
+) -> bool:
+    """Say ``line`` to Claude, and only then record a finished run as told. False when Claude Code
+    was killed: this process outlives it then, with nobody left to read what it prints."""
+    try:
+        say(line)
+    except OSError:
+        return False
+    path = _state_file(root, conversation_id)
+    if path is not None:
+        with _state_lock(path):
+            state = _read_state(path)
+            if state.get("run_id") == run_id and state.get("done"):
+                write_json_atomic(path, {**state, "told": True})
+    return True
 
 
 def main() -> None:
@@ -285,8 +370,8 @@ def main() -> None:
         sys.exit(WAKE_CLAUDE)
     home = state_dir(target)
     client = LemmaClient(Session(target, home, interactive=False))
-    line = asyncio.run(follow(client, *found, watchers=watchers_dir(home)))
-    if line is None:
+    watchers = watchers_dir(home)
+    line = asyncio.run(follow(client, *found, watchers=watchers))
+    if line is None or not tell(watchers, found[0], found[1], line):
         return
-    print(line, flush=True)
     sys.exit(WAKE_CLAUDE)

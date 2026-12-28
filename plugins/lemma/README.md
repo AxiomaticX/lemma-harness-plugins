@@ -210,6 +210,8 @@ a run, changes a plan, or downloads a file, list those tools instead:
   out removes it.
 - Nothing runs in the background while you are not using Lemma. After Claude starts a run, a
   background process waits for the run to end so it can tell Claude, and then exits.
+- If a run ends while Claude Code is closed, you are told once, the next time you start Claude Code
+  in the same project.
 
 ## Which local files Lemma can reach
 
@@ -229,8 +231,9 @@ saved to `workspace/` in the plugin's data folder.
 
 - **Runs locally:** the `lemma-mcp` server, which Claude Code starts when the plugin loads and
   keeps for the session, and the `lemma-wake` hook, started after each Lemma tool call that starts
-  or waits on a run; it exits at once when no run is going. Both are the Python in
-  [`server/`](server/), run with `uv`.
+  or waits on a run; it exits at once when no run is going. When a session starts,
+  `lemma-catch-up` asks Lemma about runs whose end you have not been told, if there are any. All
+  are the Python in [`server/`](server/), run with `uv`.
 - **Fetches on first start of each plugin version:** `uv` installs the server's runtime
   dependencies from PyPI (`pypi.org`, `files.pythonhosted.org`), pinned by `server/uv.lock`. If
   no Python 3.12 or newer is installed, `uv` first downloads a python-build-standalone release from
@@ -248,7 +251,8 @@ saved to `workspace/` in the plugin's data folder.
   each start. The refresh token is sent only to the sign-in host that issued it.
 - **Writes locally:** files you ask Claude to download, into the folders listed under "Which local
   files Lemma can reach", each written first as a `.part` file beside it; the refresh token, in the
-  OS keychain; a sign-in lock file in `~/.lemma-mcp`, and under `~/.lemma-mcp/environments` the
+  OS keychain; in `~/.lemma-mcp`, a sign-in lock file and a record of each run with its project
+  folder, removed after 30 days; and under `~/.lemma-mcp/environments` the
   settings of any Lemma of your own; output Claude saves with `output_file`; and the Python
   environment, in `server/.venv` in the installed plugin and in `uv`'s cache.
 
