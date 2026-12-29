@@ -151,6 +151,14 @@ Check its reason against the paper and the Lean. If it holds up, or you cannot s
 what you found and ask whether to correct the claim, drop it, go on or finish. If it is clearly wrong,
 tell the user why and continue.
 
+Then do what the user chose:
+
+- **Finish:** start no more rounds, and report.
+- **Correct or drop:** update the claims in `lemma-runs.md`. If a round and at least two runs are left,
+  start the next round whatever the old score, and send the new claims with the review, asking for
+  `SPEC.md` to match them. If not, ask the user first. The old score does not count for the new claims.
+- **Go on:** follow the rules below.
+
 If a verified review scores below the target, and a round and at least two runs are left, send the review
 to the **proof** session as a file. Rename it first, for example `review-round-2.md`, since Lemma refuses
 a file name the session already has. Send it with:
