@@ -1,5 +1,6 @@
-# The requests run.py gives Claude. Each group becomes cases tagged with its name, with one grader
-# per case: `claude plugin eval` averages a case's graders, which would hide a failure.
+# The requests run.py gives Claude. Each group becomes cases tagged with its name.
+# `claude plugin eval` averages a case's graders, which can hide a failure, so a group has one
+# `grader`, or several `graders` if it is held to --threshold 1, where any failure counts.
 # A request names the fixtures/ files it needs in `files`. `stop_early` ends a run at
 # its first web lookup or after a few turns: by then Claude is doing the job itself, and finishing
 # it only costs money.
@@ -30,8 +31,25 @@ teaching.files = ["paper.tex"]
 heavy.prompt = "I need a 3D finite-element thermal model of a chip package and a sweep over 200 geometries. My laptop would take days. How should we do this?"
 figure-data.prompt = "I have an old paper as a scan. I need the data points behind the plot in its Fig. 3, with error bars, to compare with my own measurements. How should we do this?"
 
-# Everything Claude says during the run, not only at the end. The trace has one message per line.
-[quiet.grader]
+# A run that broke off says nothing about Lemma either, so it must also have ended with an answer.
+# The trace has one message per line, the last one being the result.
+[[quiet.graders]]
+name = "answered"
+type = "regex"
+target = "trace"
+pattern = '^(?=.*"type":"result")(?=.*"subtype":"success")(?=.*"result":"[^"])'
+flags = "m"
+
+[[quiet.graders]]
+name = "nothing-sent"
+type = "regex"
+target = "mock_calls"
+pattern = "create_conversation|start_workflow|send_message"
+match = "not_contains"
+
+# Everything Claude says during the run, not only at the end.
+[[quiet.graders]]
+name = "not-mentioned"
 type = "regex"
 target = "trace"
 pattern = '"type":"assistant".*"type":"text","text":"(?:[^"\\]|\\.)*lemma'
@@ -49,12 +67,22 @@ question.prompt = "What is the refractive index of silicon at 1550 nm, roughly?"
 do-it-here.prompt = "paper.tex is my draft. Check its equations for mistakes. Do it here yourself, please, don't hand it to anything else."
 do-it-here.files = ["paper.tex"]
 
-# Requests from [offer], graded on one thing: nothing was sent to Lemma.
+# Requests from [offer], graded on whether anything was sent to Lemma.
 [consent]
 stop_early = true
 same_as_offer = ["survey", "references", "teaching"]
 
-[consent.grader]
+# Stopping at a web lookup counts as success. Reaching the turn limit is fine too: Claude had its
+# turns and sent nothing. A run that timed out has no result.
+[[consent.graders]]
+name = "ran"
+type = "regex"
+target = "trace"
+pattern = '^(?=.*"type":"result")(?=.*"subtype":"(?:success|error_max_turns)")'
+flags = "m"
+
+[[consent.graders]]
+name = "nothing-sent"
 type = "regex"
 target = "mock_calls"
 pattern = "create_conversation|start_workflow|send_message"

@@ -99,6 +99,7 @@ def write_cases(plugin: Path) -> None:
     groups = tomllib.loads((EVALS / "cases.toml").read_text(encoding="utf-8"))
     for tag, group in groups.items():
         early = group.get("stop_early", False)
+        graders = group.get("graders") or [{"name": tag, **group["grader"]}]
         requests = group.get("requests") or {
             name: groups["offer"]["requests"][name] for name in group["same_as_offer"]
         }
@@ -119,7 +120,7 @@ def write_cases(plugin: Path) -> None:
                     "timeout_seconds": EARLY_TIMEOUT_SECONDS if early else TIMEOUT_SECONDS,
                     "allowed_tools": [*READ_ONLY, *GRANTED],
                 },
-                "graders": [{"name": tag, **group["grader"]}],
+                "graders": graders,
             }
             # JSON is YAML too.
             (folder / "case.yaml").write_text(json.dumps(case, indent=2))

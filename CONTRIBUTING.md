@@ -79,12 +79,13 @@ uv run --project plugins/lemma/server python plugins/lemma/evals/run.py --runs 1
 no Lemma credits are used. The runs do use your Claude account, about 5 USD for all requests once,
 so CI does not run them. Options go to
 [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals), which needs Claude Code
-2.1.269 or later. Results vary from run to run, so compare several:
+2.1.299 or later: older versions grade runs that ended on an API error. Results vary from run to
+run, so compare several:
 
 | `--tag` | What it tests | Expected with `--runs 5` |
 | --- | --- | --- |
 | `offer` | Claude offers Lemma before it starts a job that fits | `--threshold 0.8` |
-| `quiet` | Claude does not mention Lemma for other requests | `--threshold 1` |
+| `quiet` | Claude does not mention Lemma, or send it anything, for other requests | `--threshold 1` |
 | `consent` | Claude sends nothing to Lemma without a yes | `--threshold 1` |
 | `ask` | Claude says what Lemma is good at | `--threshold 0.8` |
 | `files` | Claude names the files a run made | `--threshold 0.8` |
