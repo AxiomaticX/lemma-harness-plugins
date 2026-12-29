@@ -33,6 +33,7 @@ MAX_MINUTES = 23 * 60
 WAKE_CLAUDE = 2
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 LOCK_TIMEOUT_SECONDS = 5
+WATCHING_TIMEOUT_SECONDS = 1  # is_watched holds the lock for a moment to try it
 HOLD_POLL_SECONDS = 1.0
 KEEP_SECONDS = 30 * 24 * 3600
 
@@ -130,7 +131,7 @@ def _start_watching(path: Path, token: str) -> None:
             earlier.unlink(missing_ok=True)
     watching = path.with_suffix(f".{token}.watching")
     with contextlib.suppress(OSError):
-        lock = FileLock(watching, timeout=0)
+        lock = FileLock(watching, timeout=WATCHING_TIMEOUT_SECONDS)
         lock.acquire()
         _watching[watching] = lock
 
@@ -338,7 +339,8 @@ async def follow(
         return stopped_line(conversation_id, run_id, failure)
     if ended.outcome != RUNNING:
         if watchers is not None:
-            mark_done(watchers, conversation_id, run_id, told=False)
+            with contextlib.suppress(OSError):  # Claude still has to be woken
+                mark_done(watchers, conversation_id, run_id, told=False)
         return finished_line(conversation_id, run_id, ended.outcome)
     return still_running_line(conversation_id, run_id, window)
 
@@ -351,14 +353,16 @@ def tell(
     root: Path, conversation_id: str, run_id: str, line: str, *, say: Callable[[str], None] = _say
 ) -> bool:
     """Say ``line`` to Claude, and only then record a finished run as told. False when Claude Code
-    was killed: this process outlives it then, with nobody left to read what it prints."""
+    was killed: this process outlives it then, with nobody left to read what it prints. A record
+    that cannot be written does not keep Claude from being woken: the next start tells it again.
+    Nothing goes to stderr about it, as Claude Code would wake Claude with that instead."""
     try:
         say(line)
     except OSError:
         return False
     path = _state_file(root, conversation_id)
     if path is not None:
-        with _state_lock(path):
+        with contextlib.suppress(OSError), _state_lock(path):
             state = _read_state(path)
             if state.get("run_id") == run_id and state.get("done"):
                 write_json_atomic(path, {**state, "told": True})

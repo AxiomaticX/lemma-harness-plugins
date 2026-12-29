@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -244,26 +245,97 @@ def test_silent_when_signed_out_without_opening_a_browser(monkeypatch, tmp_path,
     assert catch_up.untold(root, PROJECT)
 
 
-async def test_a_run_lemma_no_longer_has_is_forgotten(client, api, root):
-    route = api.get(RUN_URL.format("c1", "r1")).mock(return_value=httpx.Response(404))
+async def test_a_run_of_another_account_is_told_once_that_account_is_back(client, api, root):
+    api.get(RUN_URL.format("c1", "r1")).mock(return_value=httpx.Response(404))
     wake.track_started(root, "c1", "r1", PROJECT)
 
     assert await said(client, root) is None
-    assert await said(client, root) is None
-    assert route.call_count == 1
-    assert list(root.iterdir()) == []
+
+    ended(api, "c1", "r1")
+    assert await said(client, root) is not None
 
 
-async def test_a_newer_run_is_kept_when_lemma_no_longer_has_the_one_before(client, api, root):
-    def superseded(_request) -> httpx.Response:
-        wake.track_started(root, "c1", "r2", PROJECT)
-        return httpx.Response(404)
+async def test_a_rejected_token_is_not_refreshed_within_the_time_limit(
+    client, api, root, monkeypatch
+):
+    refreshed = []
+    monkeypatch.setattr(client.session, "refresh", lambda: refreshed.append(1))
 
-    api.get(RUN_URL.format("c1", "r1")).mock(side_effect=superseded)
+    async def token() -> str:
+        return "rejected"
+
+    monkeypatch.setattr(client.session, "access_token", token)
+    route = api.get(RUN_URL.format("c1", "r1")).mock(return_value=httpx.Response(401))
     wake.track_started(root, "c1", "r1", PROJECT)
 
     assert await said(client, root) is None
-    assert [run.run_id for run in catch_up.untold(root, PROJECT)] == ["r2"]
+    assert route.called
+    assert not refreshed
+    assert catch_up.untold(root, PROJECT)
+
+
+async def test_newer_runs_still_going_do_not_hide_an_older_one_that_ended(client, api, root):
+    ended(api, "old", "r1")
+    wake.track_started(root, "old", "r1", PROJECT)
+    for n in range(catch_up.PARALLEL_CHECKS + 5):
+        ended(api, f"new{n}", "r1", "running")
+        wake.track_started(root, f"new{n}", "r1", PROJECT)
+
+    assert "lemma/old" in (await said(client, root))["systemMessage"]
+
+
+async def test_more_ended_runs_than_fit_are_told_at_the_next_start(client, api, root, monkeypatch):
+    monkeypatch.setattr(catch_up, "MAX_TOLD", 2)
+    for n in range(3):
+        ended(api, f"c{n}", "r1")
+        wake.track_started(root, f"c{n}", "r1", PROJECT)
+
+    assert len((await said(client, root))["systemMessage"].splitlines()) == 2
+    assert len((await said(client, root))["systemMessage"].splitlines()) == 1
+    assert await said(client, root) is None
+
+
+async def test_the_line_stands_when_the_record_cannot_be_written(client, api, root, monkeypatch):
+    def full(*_args) -> None:
+        raise OSError("disk full")
+
+    ended(api, "c1", "r1")
+    wake.track_started(root, "c1", "r1", PROJECT)
+    monkeypatch.setattr(catch_up, "write_json_atomic", full)
+
+    assert await said(client, root) is not None
+
+
+@pytest.mark.parametrize("broken", ["_state_lock", "write_json_atomic"])
+async def test_claude_is_woken_when_the_record_cannot_be_written(root, monkeypatch, capsys, broken):
+    async def fake_wait(*_args):
+        monkeypatch.setattr(wake, broken, fail)  # once the run is claimed
+        return wake.RunResult("answered", "42")
+
+    def fail(*_args) -> None:
+        raise OSError("held or full")
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    wake.track_started(root, "c1", "r1", PROJECT)
+
+    line = await wake.follow(None, "c1", "r1", 60, watchers=root)
+
+    assert line == wake.finished_line("c1", "r1", "answered")
+    assert wake.tell(root, "c1", "r1", line)
+    assert capsys.readouterr().err == ""  # it would replace the line Claude is woken with
+
+
+def test_a_watcher_is_seen_even_if_another_window_looked_as_it_started(root):
+    wake.track_started(root, "c1", "r1", PROJECT)
+    looking = wake.FileLock(root / "c1.w1.watching", thread_local=False)
+    looking.acquire()
+    done = threading.Timer(0.2, looking.release)
+    done.start()
+
+    assert wake.claim(root, "c1", "r1", "w1")
+
+    done.join()
+    assert wake.is_watched(root / "c1.json")
 
 
 def test_waiting_again_keeps_where_and_when_the_run_started(root):

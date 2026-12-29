@@ -45,7 +45,8 @@ so the next start in that project asks Lemma and tells the user once.
 
 `scripts/catch-up` runs at every start, so it starts Python only when a record says `"told": false`.
 It never opens a sign-in page, and says nothing when signed out or offline. It skips `claude -p` and
-Agent SDK scripts, where no user sees the line. Records nothing has touched for 30 days are removed
+Agent SDK scripts, where no user sees the line. A session Lemma does not find keeps its record, as
+it may belong to another account. Records nothing has touched for 30 days are removed
 when a run starts, and whenever `scripts/catch-up` does start Python.
 
 ## Develop

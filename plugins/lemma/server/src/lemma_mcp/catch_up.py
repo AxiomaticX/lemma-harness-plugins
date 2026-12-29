@@ -26,22 +26,23 @@ from .config import (
     state_dir,
     write_json_atomic,
 )
-from .errors import LemmaError, NotFoundError
+from .errors import LemmaError, NotLoggedInError
 from .wake import (
     SAFE_ID,
     _read_state,
     _say,
     _state_lock,
     finished_line,
-    forget,
     is_held,
     is_watched,
     remove_old,
     watchers_dir,
 )
 
-MAX_RUNS = 20
+MAX_TOLD = 20
+PARALLEL_CHECKS = 20
 CHECK_SECONDS = 4.0
+ALL_CHECKS_SECONDS = 8.0
 LOCK_SECONDS = 3.0
 SIGN_IN_TIMEOUT = httpx.Timeout(8.0, connect=3.0)
 ENDINGS = {
@@ -59,6 +60,22 @@ class Ended:
     started_at: float
 
 
+class _SignedIn:
+    """A session with one access token that is never refreshed. The checks are cut off when they
+    take too long, and a refresh cut off after the sign-in service replaced the refresh token would
+    sign the user out."""
+
+    def __init__(self, target: Target, token: str) -> None:
+        self.target = target
+        self._token = token
+
+    async def access_token(self) -> str:
+        return self._token
+
+    async def refresh(self) -> str:
+        raise NotLoggedInError("Lemma did not accept the sign-in.")
+
+
 def _is_untold(path: Path, state: dict[str, Any], project: str) -> bool:
     run_id = state.get("run_id")
     return (
@@ -73,26 +90,24 @@ def _is_untold(path: Path, state: dict[str, Any], project: str) -> bool:
 
 
 def untold(root: Path, project: str) -> list[Ended]:
-    """The newest runs started in ``project`` that nobody was told about or is following. Whether
-    they ended is not known yet, so their outcome is still running."""
+    """The runs started in ``project`` that nobody was told about or is following, newest first.
+    Whether they ended is not known yet, so their outcome is still running."""
     found = []
     for path in root.glob("*.json"):
         state = _read_state(path)
         if _is_untold(path, state, project):
             found.append(Ended(path.stem, state["run_id"], RUNNING, state["started_at"]))
-    return sorted(found, key=lambda run: run.started_at, reverse=True)[:MAX_RUNS]
+    return sorted(found, key=lambda run: run.started_at, reverse=True)
 
 
-async def _check(client: LemmaClient, root: Path, run: Ended) -> Ended:
+async def _check(
+    client: LemmaClient, run: Ended, slots: asyncio.Semaphore, deadline: float
+) -> Ended:
+    """``run`` with its outcome now, or as it was when Lemma did not say. That includes a session
+    Lemma does not find: it may belong to another account the user signs in to again later."""
     try:
-        async with asyncio.timeout(CHECK_SECONDS):
+        async with asyncio.timeout_at(deadline), slots, asyncio.timeout(CHECK_SECONDS):
             now = await result(client, run.conversation_id, run.run_id)
-    except NotFoundError:
-        path = root / f"{run.conversation_id}.json"
-        with contextlib.suppress(OSError), _state_lock(path):  # else it is tried again next time
-            if _read_state(path).get("run_id") == run.run_id:  # not a newer run
-                forget(path)
-        return run
     except Exception as e:
         print(f"lemma-catch-up: {run.run_id} was not read: {e!r}", file=sys.stderr)
         return run
@@ -105,16 +120,19 @@ async def catch_up(
     waiting = untold(root, project)
     if not waiting:
         return
-    # Outside the time limit on each run: a refresh cut off after the sign-in service replaced the
-    # token would sign the user out. Its own timeouts are short.
+    # Outside the time limits on the checks, see _SignedIn. Its own timeouts are short.
     client.session.store.lock.timeout = LOCK_SECONDS
     try:
-        await client.session.access_token()
+        token = await client.session.access_token()
     except Exception as e:
         print(f"lemma-catch-up: could not sign in: {e!r}", file=sys.stderr)
         return
-    checked = await asyncio.gather(*(_check(client, root, run) for run in waiting))
-    announce(client.target, root, project, [r for r in checked if r.outcome != RUNNING], say=say)
+    checker = LemmaClient(_SignedIn(client.target, token), http=client._http)
+    slots = asyncio.Semaphore(PARALLEL_CHECKS)
+    deadline = asyncio.get_running_loop().time() + ALL_CHECKS_SECONDS
+    checked = await asyncio.gather(*(_check(checker, run, slots, deadline) for run in waiting))
+    ended = [run for run in checked if run.outcome != RUNNING]
+    announce(client.target, root, project, ended[:MAX_TOLD], say=say)  # the rest at the next start
 
 
 def announce(
@@ -136,10 +154,12 @@ def announce(
         if not mine:
             return
         say(_output(target, [run for _, run in mine]))
-        for path, _ in mine:
-            write_json_atomic(
-                path, {**_read_state(path), "done": True, "watcher": None, "told": True}
-            )
+        for path, run in mine:
+            told = {**_read_state(path), "done": True, "watcher": None, "told": True}
+            try:
+                write_json_atomic(path, told)
+            except OSError as e:  # failing now could lose the line; the next start repeats it
+                print(f"lemma-catch-up: {run.run_id} was not recorded: {e!r}", file=sys.stderr)
 
 
 def _output(target: Target, ended: list[Ended]) -> str:
