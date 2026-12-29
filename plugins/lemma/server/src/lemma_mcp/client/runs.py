@@ -32,6 +32,13 @@ class RunResult:
     questions: tuple[dict[str, str], ...] = ()
     reason: str | None = None
 
+    def with_reason(self, reason: str | None) -> "RunResult":
+        """This result with an earlier-read ``reason``, unless it has one or the run ended well.
+        A running result keeps it too: the stored result can lag behind the stream."""
+        if self.reason or self.outcome not in (RUNNING, NO_ANSWER):
+            return self
+        return replace(self, reason=reason)
+
 
 async def send(
     client: LemmaClient,
@@ -78,14 +85,24 @@ async def answer(
 
 async def wait(client: LemmaClient, conversation_id: str, run_id: str, timeout: float) -> RunResult:
     """The stored result once the run stops, or after ``timeout``. The stream wakes it, and gives
-    the reason when the run failed."""
+    the reason when the run failed. Once a reason is known, network failures and Lemma's own (5xx)
+    errors are retried here, so that it is not lost with them."""
     deadline = time.monotonic() + timeout
     reason: str | None = None
     while True:
-        current = await result(client, conversation_id, run_id)
+        try:
+            current = await result(client, conversation_id, run_id)
+        except (httpx.TransportError, ServerError):
+            if reason is None:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return RunResult(RUNNING, None, reason=reason)
+            await asyncio.sleep(min(POLL_SECONDS, remaining))
+            continue
         remaining = deadline - time.monotonic()
         if current.outcome != RUNNING or remaining <= 0:
-            return replace(current, reason=reason) if current.outcome == NO_ANSWER else current
+            return current.with_reason(reason)
         started = time.monotonic()
         try:
             async with asyncio.timeout(remaining):
@@ -110,27 +127,33 @@ async def wait_window(
     should_stop: Callable[[], bool] | None = None,
 ) -> RunResult:
     """Follow a run in chunks across ``window`` seconds, retrying network failures and Lemma's
-    own (5xx) errors; any other failure is raised at once."""
+    own (5xx) errors; any other failure is raised at once. A reason read in one chunk is kept for
+    the next."""
     if window <= 0:
         return await wait_fn(client, conversation_id, run_id, 0.0)
     deadline = time.monotonic() + window
     checked = False
+    reason: str | None = None
     while (remaining := deadline - time.monotonic()) > 0:
         if should_stop is not None and should_stop():
-            return RunResult(RUNNING, None)
+            return RunResult(RUNNING, None, reason=reason)
         try:
             ended = await wait_fn(client, conversation_id, run_id, min(remaining, chunk_seconds))
         except (httpx.TransportError, ServerError):
             checked = False
             await asyncio.sleep(min(retry_seconds, max(0.0, deadline - time.monotonic())))
             continue
-        checked = True
+        ended = ended.with_reason(reason)
         if ended.outcome != RUNNING:
             return ended
+        reason = ended.reason
+        # Still running with a reason means the run failed and its stored result is behind or
+        # unread, so it is worth one last look when the window closes.
+        checked = reason is None
     if not checked and (should_stop is None or not should_stop()):
         with contextlib.suppress(httpx.TransportError, ServerError):
-            return await wait_fn(client, conversation_id, run_id, 0.0)
-    return RunResult(RUNNING, None)
+            return (await wait_fn(client, conversation_id, run_id, 0.0)).with_reason(reason)
+    return RunResult(RUNNING, None, reason=reason)
 
 
 async def _follow_stream(client: LemmaClient, conversation_id: str, run_id: str) -> str | None:

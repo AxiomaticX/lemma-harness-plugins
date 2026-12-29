@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -132,6 +133,65 @@ async def test_the_reason_is_kept_while_the_stored_result_catches_up(client: Lem
     api.get(STREAM).mock(side_effect=[_sse(STARTED, FAILED), _sse()])
 
     assert (await runs.wait(client, "c1", "r1", timeout=60)).reason == OVERLOADED
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx.Response(503), httpx.ConnectError("down")], ids=["5xx", "network"]
+)
+async def test_the_reason_survives_a_failed_read_of_the_stored_result(
+    client: LemmaClient, api, failure
+):
+    api.get(RUN).mock(side_effect=[_result("running"), failure, _result("no_answer")])
+    api.get(STREAM).mock(return_value=_sse(STARTED, FAILED))
+
+    ended = await runs.wait_window(client, "c1", "r1", 30.0, retry_seconds=0.0)
+
+    assert ended == runs.RunResult("no_answer", None, reason=OVERLOADED)
+
+
+async def test_the_reason_is_kept_when_the_wait_runs_out_first(client: LemmaClient, api):
+    api.get(RUN).mock(side_effect=[_result("running")] + [httpx.Response(503)] * 1000)
+    api.get(STREAM).mock(return_value=_sse(STARTED, FAILED))
+
+    ended = await runs.wait(client, "c1", "r1", timeout=0.05)
+
+    assert ended == runs.RunResult("running", None, reason=OVERLOADED)
+
+
+@pytest.mark.parametrize(("last", "reason"), [("no_answer", OVERLOADED), ("answered", None)])
+async def test_wait_window_keeps_the_reason_from_an_earlier_chunk(
+    client: LemmaClient, last, reason
+):
+    outcomes = iter(
+        [
+            runs.RunResult("running", None, reason=OVERLOADED),
+            ServerError("HTTP 503"),
+            runs.RunResult("running", None),
+            runs.RunResult(last, None),
+        ]
+    )
+
+    async def fake_wait(*_args):
+        item = next(outcomes)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    ended = await runs.wait_window(client, "c1", "r1", 30.0, retry_seconds=0.0, wait_fn=fake_wait)
+
+    assert ended == runs.RunResult(last, None, reason=reason)
+
+
+async def test_wait_window_looks_once_more_at_a_run_known_to_have_failed(client: LemmaClient):
+    async def fake_wait(_client, _conversation_id, _run_id, timeout):
+        if timeout == 0.0:
+            return runs.RunResult("no_answer", None)
+        await asyncio.sleep(timeout)
+        return runs.RunResult("running", None, reason=OVERLOADED)
+
+    ended = await runs.wait_window(client, "c1", "r1", 0.02, wait_fn=fake_wait)
+
+    assert ended == runs.RunResult("no_answer", None, reason=OVERLOADED)
 
 
 @pytest.mark.parametrize(

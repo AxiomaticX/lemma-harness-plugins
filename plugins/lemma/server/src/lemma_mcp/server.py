@@ -993,7 +993,9 @@ def build_server(app: App) -> MCPServer:
             "questions": list(ended.questions),
             "url": app.target.conversation_url(conversation_id),
         }
-        return found | {"reason": ended.reason} if ended.reason else found
+        if ended.reason and ended.outcome != runs.RUNNING:
+            found["reason"] = ended.reason
+        return found
 
     def unwaited_run(caller: str | None, conversation_id: str, run_id: str) -> None:
         if app.unwaited_dir is not None and caller:
