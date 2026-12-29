@@ -97,6 +97,9 @@ or `SKILL.md` runs all groups with `--runs 5` and puts the scores in the PR desc
 reviewer checks them against the table above. Whoever makes a release runs them again first, since
 a new Claude model or Claude Code version can change the results.
 
+CI comments on a PR that changes any of these texts, in any skill, to remind its author. It is only
+a reminder: it runs no evals and does not block merging.
+
 ## Environments
 
 The Lemmas the plugin knows by name are listed in
