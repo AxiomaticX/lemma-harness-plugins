@@ -51,17 +51,20 @@ yourself. If they leave one to you, tell them what you picked.
 Every `start_workflow`, `send_message` and `answer_questions` is one run, whatever it is for and however
 it ends.
 
-Keep the count in `lemma-runs.md`, in the folder you download to: the run limit, runs used, target score,
+Give each proof its own folder, and download everything for it there. Keep the count in `lemma-runs.md` in
+that folder: the paper and the agreed claims at the top, then the run limit, runs used, target score,
 round, session links, and each version's folder and verified score. Update it at every start and after
-every review, and read it before the next start, above all in a new conversation. If it is missing, ask
+every review, and read it before the next start, above all in a new conversation. Use it only if the paper
+and claims match this task, and update the claims in it when the user changes them. If it is missing, ask
 the user how many runs are left. Never attach it to a session. Give the user the count each time you start
 a run ("run 3 of 6").
 
 - Before each start, check that it fits the limit. If it does not, stop, say what you have and what the
   next run would do, and ask. Only the user can raise the limit.
 - Every new proof version needs a review. Start a round only if at least two runs are left. Before a
-  continuation, a correction or an answer to Lemma, check that one run will still be left for the review.
-  If not, ask the user first.
+  continuation, a correction or an answer in the proof session that can change the proof, check that one
+  run will still be left for the review. If not, ask the user first. Finishing a review or making the
+  notebook needs no run kept back.
 - If they agreed to rounds but gave no limit, it is two runs per round, with nothing extra.
 - After two runs in a row without an answer, stop and ask, even if runs are left.
 
@@ -75,11 +78,11 @@ Start the `prove_paper` workflow with `start_workflow`. Attach the paper and giv
   one and put the others in `notes`.
 - `notebook`: always "Not now". You ask for it later, after the last review.
 - `notes`: the paper's title, number and version, and "Use only Mathlib, no other Lean library", or the
-  libraries the user agreed to. Add: "Add `AxiomCheck.lean`, imported by the default build target, with
-  `#guard_msgs in #print axioms` for every main theorem, so the build fails if the axioms change." Also
-  add: "Keep the target score, and any review or its score, out of `SPEC.md` and the project." For a
-  draft, or if you cannot tell, also add: "Unpublished. Do not search the web or literature for its title,
-  claims or text."
+  libraries the user agreed to. Add: "Add `AxiomCheck.lean`, imported by the default build target. For
+  every main theorem it has `#guard_msgs in #print axioms`, with the exact expected axiom message in a doc
+  comment directly above, so the build passes now and fails if the axioms change." Also add: "Keep the
+  target score, and any review or its score, out of `SPEC.md` and the project." For a draft, or if you
+  cannot tell, also add: "Unpublished. Do not search the web or literature for its title, claims or text."
 
 For a draft, or if you cannot tell, tell the user before the first run that Lemma is asked not to search
 for it, but that this is not enforced and the review workflow cannot be given the instruction. Start only
@@ -121,8 +124,9 @@ project's zip and `SPEC.md`. It takes no other input.
 
 Do not send the reviewer your opinion, the target score, an earlier score or an earlier review. Before you
 attach the files, look for these in `SPEC.md` and in the whole zip, including the README, comments and any
-review file left in it. If you find any, take only that out of a copy, in its own new folder, and send the
-copy. Tell the user what you took out, and use the copy for the checksums below.
+review file left in it. If you find any, take only that out of a copy, in its own new folder. Build a new
+zip from the copy with the same layout, and attach that zip and the cleaned `SPEC.md`. Tell the user what
+you took out, and use the new zip for the checksums below.
 
 When it ends, download the review. Before you use its score, check two things:
 
@@ -142,8 +146,9 @@ tell the user both views.
 
 ## 5. Next round
 
-If the review confirms that an agreed claim is false, do not start a round, whatever the score. Ask the
-user whether to correct the claim, drop it or finish.
+If a verified review confirms that an agreed claim is false, and the counterexample holds up when you check
+it against the paper and the Lean, do not start a round, whatever the score. Ask the user whether to
+correct the claim, drop it or finish.
 
 If a verified review scores below the target, and a round and at least two runs are left, send the review
 to the **proof** session as a file. Rename it first, for example `review-round-2.md`, since Lemma refuses
@@ -166,12 +171,13 @@ At the target, do not start a round for small text corrections. List them in you
 
 Only if the user wanted one, only after the last review, and only within the run limit. Ask for it in the
 proof session, following its own instructions for the notebook, and pass on the restrictions and errors
-you confirmed.
+you confirmed. Name the version you will report, the best verified one, and attach its zip under a new
+name, such as `final-version.zip`, so that the notebook does not use a later version.
 
 The user opens it in Lemma, where the Lean files are, so give them the link to the session and offer to
 open it. A downloaded copy may not run without those files. Download it only to check that the quoted
-theorems match the files and that it claims no more than was proved. If you did not see it running, say
-so in the report.
+theorems match the files of that version and that it claims no more than was proved. If you did not see it
+running, say so in the report.
 
 ## 7. Report
 
