@@ -64,9 +64,10 @@ count each time you start a run ("run 3 of 6").
   next run would do, and ask. Only the user can raise the limit. If they do not, start nothing that does
   not fit, and go to step 6 with what you have, unless they choose a smaller step that fits.
 - Every new proof version needs a review. Start a round only if at least two runs are left. Before any run
-  in the proof session while a version still needs its review, check that one run will be left for that
-  review. If not, ask the user first. Finishing a review, or making the notebook in step 6, needs no run
-  kept back.
+  in the proof session, answers included and only the notebook excepted, check that one run will be left
+  for the review that follows. If not, tell the user, together with any question Lemma asked, and let them
+  choose: raise the limit, go ahead without that review, or stop. If they stop, go to step 6 with what you
+  have. Finishing a review needs no run kept back.
 - If they agreed to rounds but gave no limit, it is two runs per round, plus one for the notebook if they
   want one, with nothing else extra.
 - After two runs in a row without an answer, stop and ask, even if runs are left.
@@ -117,7 +118,9 @@ Download the project's zip and `SPEC.md`. Before you pay for a review, read them
 
 If Lemma returns a counterexample to an agreed claim and it holds up in your check, tell the user before
 you start another run, including the review. Ask whether to have it reviewed as it is, correct the claim,
-drop it, or finish. If they finish, go to step 6; this version has no review.
+drop it, or finish. If they want it reviewed as it is, the counterexample is not a mistake, and neither is
+a theorem or `SPEC.md` that differs from the claim because of it: do not send those back. Other clear
+mistakes still go back first. If they finish, go to step 6; this version has no review.
 
 Send clear mistakes back in the same session first, if the run limit leaves enough for that and the
 review. If not, ask the user. A theorem or `SPEC.md` that does not match the current claims is a clear
@@ -131,7 +134,8 @@ and `SPEC.md` from the newest folder to the review.
 
 Only the user can correct or drop a claim. When they do, in this step or in step 5, update the claims in
 `lemma-runs.md`. Earlier scores no longer count, neither to stop nor as the result, because they are for
-the old claims. If no claim is left, start no more runs, and go to step 7.
+the old claims. If no claim is left, there is nothing to review or to show in a notebook: start no more
+runs, and go to step 7.
 
 Do not send the change in a message of its own: it goes once, with the correction in this step or with the
 review in step 5. In `SPEC.md`, a corrected claim stands next to the paper's wording, and a dropped one
@@ -226,10 +230,11 @@ it has no score.
 
 ## 6. Notebook
 
-Only if the user wanted one, only once no more proof or review runs will follow, and only within the run
-limit. Ask for it in the proof session, following its own instructions for the notebook, and pass on the
-restrictions and errors you confirmed. Name the version to report from step 5, and attach its zip under a
-new name, such as `final-version.zip`, so that the notebook does not use a later version.
+Only if the user wanted one, only if there is a version to show, only once no more proof or review runs
+will follow, and only within the run limit. Ask for it in the proof session, following its own
+instructions for the notebook, and pass on the restrictions and errors you confirmed. Name the version to
+report from step 5, and attach its zip under a new name, such as `final-version.zip`, so that the notebook
+does not use a later version.
 
 The user opens it in Lemma, where the Lean files are, so give them the link to the session and offer to
 open it. A downloaded copy may not run without those files. Download it only to check that the quoted
