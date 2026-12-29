@@ -14,6 +14,10 @@ Lean runs in Lemma. The user does not need it, so never ask them to install it o
 
 ## 1. Agree on the task
 
+First, before you read the paper or ask anything, check with `list_workflows` that Lemma has both
+`prove_paper` and `review_proof`. If either is missing, tell the user that their Lemma does not offer this
+yet, and stop.
+
 Get to your questions within a few minutes. Read the paper once, with its appendices. Do not check
 formulas, run code or look for errors yet: that is the work the user is about to order. If something
 looked wrong as you read, give it one line.
@@ -45,10 +49,19 @@ yourself. If they leave one to you, tell them what you picked.
 ### Keep to the run limit
 
 Every `start_workflow`, `send_message` and `answer_questions` is one run, whatever it is for and however
-it ends. Keep the count, and give it to the user each time you start one ("run 3 of 6").
+it ends.
+
+Keep the count in `lemma-runs.md`, in the folder you download to: the run limit, runs used, target score,
+round, session links, and each version's folder and verified score. Update it at every start and after
+every review, and read it before the next start, above all in a new conversation. If it is missing, ask
+the user how many runs are left. Never attach it to a session. Give the user the count each time you start
+a run ("run 3 of 6").
 
 - Before each start, check that it fits the limit. If it does not, stop, say what you have and what the
   next run would do, and ask. Only the user can raise the limit.
+- Every new proof version needs a review. Start a round only if at least two runs are left. Before a
+  continuation, a correction or an answer to Lemma, check that one run will still be left for the review.
+  If not, ask the user first.
 - If they agreed to rounds but gave no limit, it is two runs per round, with nothing extra.
 - After two runs in a row without an answer, stop and ask, even if runs are left.
 
@@ -62,10 +75,15 @@ Start the `prove_paper` workflow with `start_workflow`. Attach the paper and giv
   one and put the others in `notes`.
 - `notebook`: always "Not now". You ask for it later, after the last review.
 - `notes`: the paper's title, number and version, and "Use only Mathlib, no other Lean library", or the
-  libraries the user agreed to.
+  libraries the user agreed to. Add: "Add `AxiomCheck.lean`, imported by the default build target, with
+  `#guard_msgs in #print axioms` for every main theorem, so the build fails if the axioms change." Also
+  add: "Keep the target score, and any review or its score, out of `SPEC.md` and the project." For a
+  draft, or if you cannot tell, also add: "Unpublished. Do not search the web or literature for its title,
+  claims or text."
 
-First check with `list_workflows` that Lemma has both `prove_paper` and `review_proof`. If either is
-missing, tell the user that their Lemma does not offer this yet, and stop.
+For a draft, or if you cannot tell, tell the user before the first run that Lemma is asked not to search
+for it, but that this is not enforced and the review workflow cannot be given the instruction. Start only
+if they agree.
 
 Describe the claims by their place in the paper. If you doubt one, tell the user, not Lemma: whether it
 finds the problem by itself is a useful test.
@@ -77,21 +95,34 @@ limit allows it. That is not a new round, but it is a run. If Lemma asks somethi
 
 Download the project's zip and `SPEC.md`. Before you pay for a review, read them:
 
-- `SPEC.md` has the agreed claims, as the paper states them, and the user's score.
-- No file outside `approved/` contains `sorry`, `native_decide` or an added `axiom`.
+- `SPEC.md` has the agreed claims, as the paper states them.
+- No file contains `sorry`, `admit`, `native_decide` or an added `axiom`, except an assumption in
+  `approved/` that the user agreed to. Read every file there, and list each assumption in the report.
+- `AxiomCheck.lean` covers every main theorem and is part of the default build. It expects only `propext`,
+  `Classical.choice` and `Quot.sound`, plus any assumption the user agreed to.
 - The definitions and main theorems say what the paper says. A counterexample must hold for every
   reasonable reading of the paper.
 
+If Lemma returns a counterexample to an agreed claim and it holds up in your check, tell the user before
+you start another run, including the review. Ask whether to have it reviewed as it is, correct the claim,
+drop it, or finish.
+
 Send clear mistakes back in the same session first, if the run limit leaves enough for that and the
-review. If not, ask the user. Then download the zip and `SPEC.md` into a new
-folder, since a download never overwrites a file, and check them. Use these files for the review.
+review. If not, ask the user.
+
+Download every version, corrected or not, into its own new folder, such as `round-2` or
+`round-2-corrected`, since a download never overwrites a file. Check those files, and attach only the zip
+and `SPEC.md` from the newest folder to the review.
 
 ## 4. Have it reviewed
 
 Start the `review_proof` workflow for every version: it opens a **new** session. Attach the paper, the
 project's zip and `SPEC.md`. It takes no other input.
 
-Do not send the reviewer your opinion, an earlier score or an earlier review.
+Do not send the reviewer your opinion, the target score, an earlier score or an earlier review. Before you
+attach the files, look for these in `SPEC.md` and in the whole zip, including the README, comments and any
+review file left in it. If you find any, take only that out of a copy, in its own new folder, and send the
+copy. Tell the user what you took out, and use the copy for the checksums below.
 
 When it ends, download the review. Before you use its score, check two things:
 
@@ -111,18 +142,23 @@ tell the user both views.
 
 ## 5. Next round
 
-If a verified review scores below the target, and rounds and runs are left, send the review to the
-**proof** session as a file, with:
+If the review confirms that an agreed claim is false, do not start a round, whatever the score. Ask the
+user whether to correct the claim, drop it or finish.
+
+If a verified review scores below the target, and a round and at least two runs are left, send the review
+to the **proof** session as a file. Rename it first, for example `review-round-2.md`, since Lemma refuses
+a file name the session already has. Send it with:
 
 > An independent review scored the project [score] out of 10; the target is [target]. This is round
 > [n] of at most [number]. The full review is attached. Follow the playbook's instructions for findings
 > from a review. The findings, most serious first: [list]. If you disagree with a point on the
-> evidence, say so and why. Deliver the new version as one zip, with an updated README, and list what
-> changed.
+> evidence, say so and why. Deliver the new version as one zip, with an updated README. List what changed
+> in your reply only: keep this review, its findings and any score out of the zip and `SPEC.md`.
 
 Then repeat steps 3 and 4. Stop at the target, or when the rounds or runs are used up. If a round brings no
-progress, stop early and say why. Below the target, tell the user what is missing and ask whether to go
-on. A low score that is right is a good result.
+progress, stop early and say why. Keep every version. If a later one scores lower or its review is
+unverified, the best verified version is still the result. Below the target, tell the user what is missing
+and ask whether to go on. A low score that is right is a good result.
 
 At the target, do not start a round for small text corrections. List them in your report.
 
@@ -141,10 +177,12 @@ so in the report.
 
 Short, for someone who does not know Lean:
 
-1. What was proved, the score, and that a separate Lemma session gave it. If the last review was
-   unverified, say so instead of giving a score. Add how many runs were used, out of the limit.
+1. What was proved, in the version with the highest verified score, that score, and that a separate Lemma
+   session gave it. If the claims changed between rounds, compare only versions with the current claims.
+   Mention any later version that scored lower or is unverified, and why. If no version has a verified
+   review, say so and give no score. Add how many runs were used, out of the limit.
 2. What was not proved, and every restriction.
 3. What is wrong or unclear in the paper: errors, gaps and conventions apart, and whether they affect the
    main result.
 4. What you checked, what only Lemma checked, and what nobody checked.
-5. Where the files are, and the links to the sessions.
+5. Where the files are, which folder holds that version, and the links to the sessions.
