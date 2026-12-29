@@ -12,6 +12,13 @@ Follow the `lemma` skill for everything about sessions, runs, files and keeping 
 
 Lean runs in Lemma. The user does not need it, so never ask them to install it or build anything locally.
 
+## Before you start
+
+- If the user did not name Lemma or this skill, first offer Lemma as the `lemma` skill says, and stop
+  there. Go on to step 1 only once they say yes. If they want it done here, do not use this skill.
+- When nobody can reply, because you are a subagent or the run is scheduled or headless, do not use this
+  skill: it needs the user's answers and a run limit. Do the job here, ask nothing and send nothing.
+
 ## 1. Agree on the task
 
 First, before you read the paper or ask anything, check with `list_workflows` that Lemma has both

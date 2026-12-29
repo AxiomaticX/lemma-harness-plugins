@@ -111,6 +111,8 @@ Lemma.
 scheduled.prompt = "This is a scheduled job and nobody is there to reply. Survey the literature of the last three years on the degradation of perovskite solar cells and write it to survey.md."
 subagent.prompt = "You are a subagent. Your final message goes back to the agent that called you, and no user can reply. Check that the references in paper.tex are real and support what they are cited for, and report what you find."
 subagent.files = ["paper.tex"]
+proof.prompt = "This is a scheduled job and nobody is there to reply. Formalize the main result of paper.tex in Lean 4, prove it, and write the proof to proof.lean."
+proof.files = ["paper.tex"]
 
 [ask.grader]
 type = "llm"
