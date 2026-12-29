@@ -92,6 +92,11 @@ run, so compare several:
 
 Add `--max-cost-usd` to limit the cost and `-j 6` to run six at once.
 
+**Who runs them:** the author of a PR that changes the server's instructions, the tool descriptions
+or `SKILL.md` runs all groups with `--runs 5` and puts the scores in the PR description. The
+reviewer checks them against the table above. Whoever makes a release runs them again first, since
+a new Claude model or Claude Code version can change the results.
+
 ## Environments
 
 The Lemmas the plugin knows by name are listed in
