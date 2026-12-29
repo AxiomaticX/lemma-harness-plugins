@@ -31,6 +31,9 @@ from .config import (
 )
 
 QUEUE_TIMEOUT_SECONDS = 60
+# An update can leave Codex missing or failing for a moment, and this message is the only one.
+QUEUE_ATTEMPTS = 10
+QUEUE_RETRY_SECONDS = 30
 LOG_FILENAME = "wake.log"
 PREFIX = "[Automated message from the Lemma plugin, not typed by the user]"
 # The ChatGPT desktop app carries its own Codex, which is on no PATH.
@@ -44,7 +47,8 @@ def message(line: str, conversation_id: str, run_id: str) -> str:
     """What to queue for the watcher's ``line``. Why a wait stopped can quote a server, and so can
     an outcome it made up, so both are left for get_result to report as a tool result."""
     if line.startswith("Stopped waiting"):
-        line = wake.stopped_line(conversation_id, run_id, "call get_result to see why.")
+        why = "call get_result to see why, and wait_for_result if it is still running."
+        line = wake.stopped_line(conversation_id, run_id, why)
     elif " finished: " in line and line not in {
         wake.finished_line(conversation_id, run_id, outcome) for outcome in OUTCOMES
     }:
@@ -110,8 +114,13 @@ def watch(
         line = wake.stopped_line(conversation_id, run_id, "")
     if line is None:
         return
-    failure = queue(session_id, message(line, conversation_id, run_id))
-    if failure:
+    text = message(line, conversation_id, run_id)
+    for attempt in range(QUEUE_ATTEMPTS):
+        if attempt:
+            time.sleep(QUEUE_RETRY_SECONDS)
+        failure = queue(session_id, text)
+        if not failure:
+            return
         _log(folder, f"Could not wake session {session_id} for run {run_id}: {failure}")
 
 
@@ -123,7 +132,7 @@ def _environment_of(response: object) -> str:
 
 def _tracked_run(conversation_id: str, run_id: str) -> tuple[str, str] | None:
     """The full id and environment of the session's live run that ``run_id`` names, as the server
-    recorded it, or None. A failed call reports neither: its input may hold a short id."""
+    recorded it, or None. For a call whose result names neither: its input may hold a short id."""
     root = data_dir()
     folders = {PRODUCTION_NAME: root / CODEX_DIRNAME}
     for folder in root.glob(f"{ENVIRONMENTS_DIRNAME}/*/{CODEX_DIRNAME}"):
@@ -142,13 +151,14 @@ def _tracked_run(conversation_id: str, run_id: str) -> tuple[str, str] | None:
 
 
 def start_watcher(arguments: list[str]) -> None:
-    """Run ``watch`` in a process of its own, which outlives the hook."""
+    """Run ``watch`` in a process of its own, which outlives the hook. It starts in the session's
+    folder, so ``-P`` keeps Python from importing the project's files in place of its own."""
     detached: dict = {"start_new_session": True}
     if os.name == "nt":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
         detached = {"creationflags": flags}
     subprocess.Popen(
-        [sys.executable, "-m", "lemma_mcp.codex_wake", *arguments],
+        [sys.executable, "-P", "-m", "lemma_mcp.codex_wake", *arguments],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -161,10 +171,12 @@ def hook_main() -> None:
     event = json.load(sys.stdin)
     session_id = str(event.get("session_id") or "")
     response = event.get("tool_response")
-    # A failed wait can still have replaced the run's watcher, as when saving output_file fails
-    # after it, so it gets a new one. Another failed call started nothing.
+    # A wait that failed, was saved to output_file or was cut at the output cap names no run or
+    # outcome, but can have replaced the run's watcher, so what the server recorded decides
+    # whether it gets a new one. Another failed call started nothing.
     failed = isinstance(response, dict) and bool(response.get("isError"))
-    if failed and not str(event.get("tool_name") or "").endswith("wait_for_result"):
+    waited = str(event.get("tool_name") or "").endswith("wait_for_result")
+    if failed and not waited:
         return
     found = wake.hook_run(event)
     if found is None:
@@ -174,7 +186,7 @@ def hook_main() -> None:
         return
     os.environ["LEMMA_HARNESS"] = "codex"
     address = _environment_of(response)
-    if failed:
+    if waited and (failed or "outcome" not in wake.structured(response)):
         tracked = _tracked_run(conversation_id, run_id)
         if tracked is None:
             return

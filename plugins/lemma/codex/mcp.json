@@ -21,7 +21,21 @@
         "DBUS_SESSION_BUS_ADDRESS",
         "XDG_RUNTIME_DIR",
         "SSH_CONNECTION",
-        "SSH_TTY"
+        "SSH_TTY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX_URL",
+        "UV_NATIVE_TLS",
+        "UV_SYSTEM_CERTS"
       ],
       "startup_timeout_sec": 120,
       "tool_timeout_sec": 660
