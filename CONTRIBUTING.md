@@ -1,9 +1,9 @@
 # Contributing
 
 This repository is the `axiomatic-ai` Claude Code marketplace, and holds the same plugin for
-Google Antigravity and Codex. It holds one plugin, `lemma`, in `plugins/lemma/`. Its skill and MCP server
-are also named `lemma`. Users call the skill as `/lemma`; its full name in Claude Code is
-`lemma:lemma`.
+Google Antigravity and Codex. It holds one plugin, `lemma`, in `plugins/lemma/`. Its main skill
+and MCP server are also named `lemma`. Users call the skill as `/lemma`; its full name in Claude
+Code is `lemma:lemma`.
 
 ## What the plugin contains
 
@@ -32,6 +32,8 @@ are also named `lemma`. Users call the skill as `/lemma`; its full name in Claud
   `wake_after_minutes` (60 by default) to say it is still running. Nothing runs while Lemma is
   not in use.
 - `skills/lemma/SKILL.md`: how an agent should work with Lemma.
+- `skills/prove-paper/SKILL.md`: how an agent has Lemma prove a paper's result and review the
+  proof. It needs Lemma's `prove_paper` and `review_proof` workflows.
 - `server/`: the `lemma-mcp` server and the `lemma-wake` hook, in one Python package.
 
 All file transfer goes through `server/src/lemma_mcp/client/files.py`.
