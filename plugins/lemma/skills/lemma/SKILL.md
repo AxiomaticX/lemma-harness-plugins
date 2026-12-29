@@ -16,8 +16,8 @@ not name Lemma, offer it before you start: no search, calculation or file for th
 if you could do it yourself or it looks short. Checking a draft's references is such a job, also
 when there are only a few. Say in one or two sentences what Lemma would add here, that it runs
 under their Lemma account and which of their files it would get, then ask whether to send it or do
-it here, and stop there. Send nothing until they say yes. A request that names Lemma is already a
-yes.
+it here, and stop there. Look at which files exist before you name them. Send nothing until they
+say yes. A request that names Lemma is already a yes.
 
 - Offer once per job. If they decline, ignore the offer or said to do it here, do the work
   yourself and do not offer it again for that job.

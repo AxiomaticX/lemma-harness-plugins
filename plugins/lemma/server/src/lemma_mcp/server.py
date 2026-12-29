@@ -89,10 +89,11 @@ OFFER = (
     "teaching notebooks; and long or heavy computations. When the user asks for one of these "
     "without naming Lemma, offer it first, even if you could do the job yourself or it looks "
     "short: before any search, calculation or file for the job, say in one or two sentences what "
-    "Lemma would add, that it uses their Lemma account and which files it would get, ask whether "
-    "to send it or do it here, and stop there. Send nothing until they say yes. Offer once per "
-    "job, and never when they said to do it here, nor for quick questions, small fits or plots, "
-    "or ordinary coding. Claim nothing about Lemma beyond this list."
+    "Lemma would add, that it uses their Lemma account and which files it would get (only ones "
+    "you saw exist), ask whether to send it or do it here, and stop there. Send nothing until "
+    "they say yes. Offer once per job, and never when they said to do it here, nor for quick "
+    "questions, small fits or plots, or ordinary coding. Claim nothing about Lemma beyond this "
+    "list."
 )
 INSTRUCTIONS = (
     f"{OFFER} Start a session with "
