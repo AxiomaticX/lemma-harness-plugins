@@ -5,7 +5,7 @@ description = "Local MCP server and run wake-up hook for the Lemma harness plugi
 requires-python = ">=3.12"
 dependencies = [
     "filelock>=4.2",
-    "httpx>=0.28",
+    "httpx[socks]>=0.28",
     "keyring>=25",
     "mcp>=2.3",
     "mcp-types>=2.3",
