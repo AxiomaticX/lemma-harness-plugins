@@ -82,6 +82,9 @@ with the inputs each asks for. When the user's request matches one, start it wit
 `start_workflow`, its inputs, and any files it needs as local paths. Ask the user for a required
 input you don't have rather than guessing it.
 
+To prove, formalize or machine-check a paper's result, use the `prove-paper` skill instead of starting
+`prove_paper` or `review_proof` directly: it agrees the run limit with the user and has the proof reviewed.
+
 ## Decisions are the user's
 
 Lemma sometimes stops for a decision: a question in its plan, approval of the plan, a review of

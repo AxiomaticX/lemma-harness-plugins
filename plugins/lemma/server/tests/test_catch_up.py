@@ -158,9 +158,12 @@ async def test_silent_about_a_run_claude_already_read(client, api, root):
 async def test_silent_about_a_run_another_window_is_following(
     client, api, root, monkeypatch, windows
 ):
-    def refuse(path: Path, **_kwargs) -> None:
-        if path.exists():
+    unlink = Path.unlink
+
+    def refuse(path: Path, **kwargs) -> None:
+        if path.suffix == ".watching" and path.exists():
             raise PermissionError(f"{path} is open")
+        unlink(path, **kwargs)  # such as the file filelock probes the folder with
 
     if windows:  # it doesn't remove a file another process has open
         monkeypatch.setattr(Path, "unlink", refuse)
