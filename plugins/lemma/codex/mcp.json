@@ -1,0 +1,42 @@
+{
+  "mcpServers": {
+    "lemma": {
+      "command": "./scripts/lemma",
+      "args": ["lemma-mcp"],
+      "cwd": ".",
+      "env": {
+        "LEMMA_HARNESS": "codex"
+      },
+      "env_vars": [
+        "CODEX_HOME",
+        "LEMMA_ENV",
+        "LEMMA_DATA_DIR",
+        "LEMMA_ALLOWED_DIRS",
+        "LEMMA_OPEN_BROWSER",
+        "LEMMA_DEFAULT_MODEL",
+        "LEMMA_DEFAULT_MACHINE",
+        "LEMMA_MAX_TOOL_OUTPUT_CHARS",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "SSH_CONNECTION",
+        "SSH_TTY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX_URL",
+        "UV_NATIVE_TLS",
+        "UV_SYSTEM_CERTS"
+      ],
+      "startup_timeout_sec": 120,
+      "tool_timeout_sec": 660
+    }
+  }
+}

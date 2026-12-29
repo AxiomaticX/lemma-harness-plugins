@@ -1,11 +1,11 @@
 [project]
 name = "lemma-mcp"
-version = "0.10.0"
+version = "0.11.0"
 description = "Local MCP server and run wake-up hook for the Lemma harness plugins"
 requires-python = ">=3.12"
 dependencies = [
     "filelock>=4.2",
-    "httpx>=0.28",
+    "httpx[socks]>=0.28",
     "keyring>=25",
     "mcp>=2.3",
     "mcp-types>=2.3",
@@ -15,6 +15,7 @@ dependencies = [
 [project.scripts]
 lemma-mcp = "lemma_mcp.server:main"
 lemma-wake = "lemma_mcp.wake:main"
+lemma-codex-wake = "lemma_mcp.codex_wake:hook_main"
 lemma-unwaited = "lemma_mcp.unwaited:main"
 
 [dependency-groups]

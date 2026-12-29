@@ -42,7 +42,7 @@ def test_the_sign_in_lock_is_one_per_user_whatever_harness_runs(monkeypatch, tmp
 
 def test_the_manifests_and_the_package_carry_the_same_version():
     project = tomllib.loads((PLUGIN / "server" / "pyproject.toml").read_text())
-    for folder in (".claude-plugin", ".antigravity-plugin"):
+    for folder in (".claude-plugin", ".antigravity-plugin", ".codex-plugin"):
         manifest = json.loads((PLUGIN / folder / "plugin.json").read_text())
         assert manifest["version"] == project["project"]["version"]
 

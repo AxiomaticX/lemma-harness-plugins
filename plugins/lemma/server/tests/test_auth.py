@@ -11,7 +11,7 @@ from conftest import TARGET, TOKEN_URL, token_response
 
 from lemma_mcp.auth import CallbackListener, Session, pkce_pair
 from lemma_mcp.config import Target
-from lemma_mcp.errors import LemmaError, NotLoggedInError
+from lemma_mcp.errors import LemmaError, NotLoggedInError, ServerError
 
 
 def _free_ports(n: int) -> tuple[int, ...]:
@@ -141,6 +141,20 @@ async def test_a_refresh_cancelled_while_waiting_for_the_lock_leaves_it_free(tmp
             await blocked
 
     assert await asyncio.wait_for(waiter.refresh(), timeout=5) == "at-1"
+
+
+@pytest.mark.parametrize(("status", "retried"), [(503, True), (429, False)])
+async def test_only_a_sign_in_outage_can_be_retried(
+    session: Session, api, status: int, retried: bool
+):
+    session.store.set("rt-1")
+    api.post(TOKEN_URL).respond(status, json={})
+
+    with pytest.raises(LemmaError) as raised:
+        await session.access_token()
+
+    assert isinstance(raised.value, ServerError) is retried
+    assert session.store.get() == "rt-1"
 
 
 async def test_a_rejected_refresh_token_signs_out(session: Session, api):

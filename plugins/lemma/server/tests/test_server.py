@@ -1494,20 +1494,23 @@ async def test_wait_for_result_keeps_its_hold_alive_for_as_long_as_it_waits(
     server = build_server(replace(app, watchers_dir=watchers))
     wake.track_started(watchers, "c1", "r2")
     assert wake.claim(watchers, "c1", "r2", "w1")
-    monkeypatch.setattr("lemma_mcp.server.WAIT_HOLD_SECONDS", 0.1)
-    monkeypatch.setattr("lemma_mcp.server.WAIT_HOLD_REFRESH_SECONDS", 0.02)
-    held_late: list[bool] = []
+    monkeypatch.setattr("lemma_mcp.server.WAIT_HOLD_REFRESH_SECONDS", 0.01)
+    record = watchers / "c1.json"
+    held_until: set[float] = set()
 
     async def slow_wait(*_args):
-        await asyncio.sleep(0.4)
-        held_late.append(wake.is_held(watchers, "c1", "r2"))
+        # Wait to see the hold extended twice, however slow the machine is.
+        async with asyncio.timeout(20):
+            while len(held_until) < 3:
+                held_until.add(json.loads(record.read_text())["held_until"])
+                await asyncio.sleep(0.005)
         return RunResult("running", None)
 
     monkeypatch.setattr("lemma_mcp.server.runs.wait", slow_wait)
 
     await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r2"})
 
-    assert held_late == [True]
+    assert len(held_until) == 3
     await asyncio.sleep(0.05)
     assert not wake.is_held(watchers, "c1", "r2")
 

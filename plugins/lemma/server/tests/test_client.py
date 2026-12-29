@@ -16,6 +16,13 @@ async def test_calls_carry_the_bearer_token(client: LemmaClient, api):
     assert route.calls.last.request.headers["Authorization"] == "Bearer at-1"
 
 
+@pytest.mark.parametrize("scheme", ["http", "socks5", "socks5h"])
+def test_a_client_can_be_made_behind_a_proxy(session, monkeypatch: pytest.MonkeyPatch, scheme: str):
+    monkeypatch.setenv("HTTPS_PROXY", f"{scheme}://127.0.0.1:9")
+
+    LemmaClient(session)
+
+
 async def test_calls_name_the_plugin_version_and_harness(signed_in, api, monkeypatch):
     monkeypatch.setenv("LEMMA_HARNESS", "codex")
     route = api.get("https://api.test/ping").mock(return_value=httpx.Response(200))

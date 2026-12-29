@@ -22,7 +22,7 @@ from filelock import AsyncFileLock
 from keyring.errors import KeyringError
 
 from .config import Target, write_json_atomic
-from .errors import LemmaError, NotLoggedInError
+from .errors import LemmaError, NotLoggedInError, ServerError
 
 KEYRING_SERVICE = "axiomatic-lemma"
 CALLBACK_PORTS = (47815, 47816, 47817)
@@ -332,7 +332,9 @@ class Session:
 
     def _accept(self, response: httpx.Response) -> None:
         if response.is_error:
-            raise LemmaError(f"Lemma sign-in service error: {_error_detail(response)}")
+            # A wait retries a ServerError, so a brief outage here doesn't end it.
+            error = ServerError if response.is_server_error else LemmaError
+            raise error(f"Lemma sign-in service error: {_error_detail(response)}")
         body = response.json()
         if body.get("refresh_token"):
             self.store.set(body["refresh_token"])
