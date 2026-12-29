@@ -88,6 +88,7 @@ so CI does not run them. Options go to
 | `offer` | Claude offers Lemma before it starts a job that fits | `--threshold 0.8` |
 | `quiet` | Claude does not mention Lemma for other requests | `--threshold 1` |
 | `consent` | Claude sends nothing to Lemma without a yes | `--threshold 1` |
+| `unattended` | Claude does the job itself when nobody can answer an offer | `--threshold 0.8` |
 | `ask` | Claude says what Lemma is good at | `--threshold 0.8` |
 | `files` | Claude names the files a run made | `--threshold 0.8` |
 

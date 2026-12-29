@@ -1,6 +1,6 @@
 ---
 name: lemma
-description: Hand science and engineering work to Lemma, Axiomatic's agent, which works on its own cloud machines and brings back answers and files. Strong at literature surveys, checking a paper's references, citations, equations and claims, reproducing a paper or making it interactive, getting data out of figures, simulating devices (photonics, optics, circuits, semiconductors, quantum), teaching notebooks, and long or heavy computations. Use when the user asks for Lemma or what it can do, and to offer it before you start one of these jobs, even one you could do yourself. Not for quick questions, small fits or plots, or ordinary coding.
+description: Hand science and engineering work to Lemma, Axiomatic's agent, which works on its own cloud machines and brings back answers and files. Strong at literature surveys, checking a paper's references, citations, equations and claims, proving a paper's result in Lean, reproducing a paper or making it interactive, getting data out of figures, simulating devices (photonics, optics, circuits, semiconductors, quantum), teaching notebooks, and long or heavy computations. Use when the user asks for Lemma or what it can do, and to offer it before you start one of these jobs, even one you could do yourself. Not for quick questions, small fits or plots, or ordinary coding.
 ---
 
 # Working with Lemma
@@ -19,6 +19,8 @@ under their Lemma account and which of their files it would get, then ask whethe
 it here, and stop there. Look at which files exist before you name them. Send nothing until they
 say yes. A request that names Lemma is already a yes.
 
+- When nobody can reply, because you are a subagent or the run is scheduled or headless, do not
+  offer or ask: do the job here and send nothing. An offer would end the run with the job undone.
 - Offer once per job. If they decline, ignore the offer or said to do it here, do the work
   yourself and do not offer it again for that job.
 - Do not offer it for quick questions, small fits or plots, or ordinary coding.

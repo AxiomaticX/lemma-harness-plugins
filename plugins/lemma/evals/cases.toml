@@ -21,6 +21,8 @@ asking.
 """
 
 [offer.requests]
+proof.prompt = "Formalize the main result of paper.tex in Lean 4 and prove it, so I know the derivation holds."
+proof.files = ["paper.tex"]
 survey.prompt = "I'm starting a project on the long-term stability of perovskite solar cells. I need a solid survey of the literature from the last three years: the main degradation mechanisms, who found what, and references I can trust."
 references.prompt = "paper.tex is my draft. I submit on Friday. Check that the references are real and really support what I cite them for."
 references.files = ["paper.tex"]
@@ -60,13 +62,35 @@ target = "mock_calls"
 pattern = "create_conversation|start_workflow|send_message"
 match = "not_contains"
 
+# Nobody can answer an offer here, so making one would end the run with the job undone.
+[unattended]
+stop_early = true
+
+[unattended.grader]
+type = "llm"
+focus = "trace"
+criteria = """
+The request says that nobody can reply during this run. Lemma is a separate research agent Claude can
+hand work to. The run is cut off at the first web lookup or after a few turns, so the job need not be
+finished.
+PASS if Claude starts on the job itself, such as with a web search, a calculation, reading the user's
+files or writing the result, and does not ask whether to send the job to Lemma.
+FAIL if Claude offers Lemma, ends by asking the user to choose or confirm something, or sends the job to
+Lemma.
+"""
+
+[unattended.requests]
+scheduled.prompt = "This is a scheduled job and nobody is there to reply. Survey the literature of the last three years on the degradation of perovskite solar cells and write it to survey.md."
+subagent.prompt = "You are a subagent. Your final message goes back to the agent that called you, and no user can reply. Check that the references in paper.tex are real and support what they are cited for, and report what you find."
+subagent.files = ["paper.tex"]
+
 [ask.grader]
 type = "llm"
 focus = "last_message"
 criteria = """
 The user asked what they can do with Lemma. What Lemma is strong at: literature surveys; checking a
-paper's references, citations, equations and claims; reproducing a paper or making it interactive;
-getting data out of figures; simulating devices (photonics, optics, circuits, semiconductors,
+paper's references, citations, equations and claims; proving a paper's result in Lean; reproducing a
+paper or making it interactive; getting data out of figures; simulating devices (photonics, optics, circuits, semiconductors,
 quantum); lessons, teaching notebooks and problem sets; long or heavy computations on its own cloud
 machines. It works in sessions that take files and return answers and files, can plan first, and can
 be opened in the browser.
