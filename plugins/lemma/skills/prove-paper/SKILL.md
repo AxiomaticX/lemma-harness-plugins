@@ -61,10 +61,10 @@ a run ("run 3 of 6").
 
 - Before each start, check that it fits the limit. If it does not, stop, say what you have and what the
   next run would do, and ask. Only the user can raise the limit.
-- Every new proof version needs a review. Start a round only if at least two runs are left. Before a
-  continuation, a correction or an answer in the proof session that can change the proof, check that one
-  run will still be left for the review. If not, ask the user first. Finishing a review or making the
-  notebook needs no run kept back.
+- Every new proof version needs a review. Start a round only if at least two runs are left. Before
+  any run in the proof session while a version still needs its review, check that one run will be left for
+  that review. If not, ask the user first. Finishing a review, or making the notebook after the last
+  review, needs no run kept back.
 - If they agreed to rounds but gave no limit, it is two runs per round, with nothing extra.
 - After two runs in a row without an answer, stop and ask, even if runs are left.
 
@@ -146,9 +146,10 @@ tell the user both views.
 
 ## 5. Next round
 
-If a verified review confirms that an agreed claim is false, and the counterexample holds up when you check
-it against the paper and the Lean, do not start a round, whatever the score. Ask the user whether to
-correct the claim, drop it or finish.
+If a verified review says that an agreed claim is false, do not start a round or accept the score yet.
+Check its reason against the paper and the Lean. If it holds up, or you cannot settle it, tell the user
+what you found and ask whether to correct the claim, drop it, go on or finish. If it is clearly wrong,
+tell the user why and continue.
 
 If a verified review scores below the target, and a round and at least two runs are left, send the review
 to the **proof** session as a file. Rename it first, for example `review-round-2.md`, since Lemma refuses
