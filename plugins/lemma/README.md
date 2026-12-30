@@ -91,11 +91,16 @@ Ask Claude in your own words. For example:
 - "Send `data/sweep.csv` to Lemma and have it fit the resonance peaks. Download the plots when
   it is done."
 - "Have Lemma check the references in `paper.pdf`."
+- "Have Lemma prove Theorem 1 of `paper.pdf` in Lean."
 - "Ask Lemma to plan a simulation of this waveguide, but don't run anything until I approve the
   plan."
 
 To make sure Claude uses Lemma, start the request with `/lemma`, such as `/lemma survey recent
-literature on perovskite solar cell stability`.
+literature on perovskite solar cell stability`. For a proof, start it with `/lemma:prove-paper`.
+
+If you ask for a job Lemma is good at without naming it, Claude offers Lemma before it starts.
+Nothing is sent until you say yes. In a subagent, or a run that Claude knows is scheduled or
+headless, nobody can answer, so Claude does the job itself.
 
 Claude writes the brief for Lemma, sends it, and gives you the session link. Runs take
 minutes, and long ones take hours. You can keep working with Claude in the meantime: Claude is
@@ -111,6 +116,13 @@ continue the same session with follow-up questions.
 literature, making a paper interactive, verifying a paper's references, and simulating a device.
 Ask Claude which workflows are available, or describe the job and Claude picks the matching
 one. Claude asks you for any required input it does not have.
+
+**Prove a paper's result.** Ask Claude to prove a theorem or derivation from a paper, and Lemma
+writes the proof in Lean 4, a language in which a computer checks every step. Claude first agrees
+with you what to prove, which score is good enough and how many rounds to spend. A separate Lemma
+session then reviews each version against the paper. You get the proof, what it does not cover, and
+any errors found in the paper. Lean runs in Lemma, so you don't need to install it. A small claim
+can take an hour per round, a full paper many hours.
 
 **Plan before running.** In plan mode, Lemma drafts a plan with its tasks and any questions it
 has, and nothing runs until you approve the plan. Through Claude you can answer the questions,
@@ -210,6 +222,8 @@ a run, changes a plan, or downloads a file, list those tools instead:
   out removes it.
 - Nothing runs in the background while you are not using Lemma. After Claude starts a run, a
   background process waits for the run to end so it can tell Claude, and then exits.
+- If a run ends while Claude Code is closed, you are told once, the next time you start Claude Code
+  in the same project.
 
 ## Which local files Lemma can reach
 
@@ -229,8 +243,9 @@ saved to `workspace/` in the plugin's data folder.
 
 - **Runs locally:** the `lemma-mcp` server, which Claude Code starts when the plugin loads and
   keeps for the session, and the `lemma-wake` hook, started after each Lemma tool call that starts
-  or waits on a run; it exits at once when no run is going. Both are the Python in
-  [`server/`](server/), run with `uv`.
+  or waits on a run; it exits at once when no run is going. When a session starts,
+  `lemma-catch-up` asks Lemma about runs whose end you have not been told, if there are any. All
+  are the Python in [`server/`](server/), run with `uv`.
 - **Fetches on first start of each plugin version:** `uv` installs the server's runtime
   dependencies from PyPI (`pypi.org`, `files.pythonhosted.org`), pinned by `server/uv.lock`. If
   no Python 3.12 or newer is installed, `uv` first downloads a python-build-standalone release from
@@ -248,8 +263,10 @@ saved to `workspace/` in the plugin's data folder.
   each start. The refresh token is sent only to the sign-in host that issued it.
 - **Writes locally:** files you ask Claude to download, into the folders listed under "Which local
   files Lemma can reach", each written first as a `.part` file beside it; the refresh token, in the
-  OS keychain; a sign-in lock file in `~/.lemma-mcp`, and under `~/.lemma-mcp/environments` the
-  settings of any Lemma of your own; output Claude saves with `output_file`; and the Python
+  OS keychain; in `~/.lemma-mcp`, a sign-in lock file and a record of each run with its project
+  folder, removed once it is over 30 days old, but no sooner than the next time you start a run
+  or the plugin checks for ended ones; and under `~/.lemma-mcp/environments` the settings of any
+  Lemma of your own; output Claude saves with `output_file`; and the Python
   environment, in `server/.venv` in the installed plugin and in `uv`'s cache.
 
 Nothing else is sent anywhere.

@@ -1,7 +1,7 @@
 # Contributing
 
 This repository is the `axiomatic-ai` Claude Code marketplace, and holds the same plugin for
-Google Antigravity. It holds one plugin, `lemma`, in `plugins/lemma/`. Its skill and MCP server
+Google Antigravity. It holds one plugin, `lemma`, in `plugins/lemma/`. Its main skill and MCP server
 are also named `lemma`. Users call the skill as `/lemma`; its full name in Claude Code is
 `lemma:lemma`.
 
@@ -23,11 +23,32 @@ are also named `lemma`. Users call the skill as `/lemma`; its full name in Claud
 - `hooks/hooks.json`: after `send_message` or a `wait_for_result` that found the run still going,
   a background hook waits on the run and wakes Claude when it ends, or after
   `wake_after_minutes` (60 by default) to say it is still running. Nothing runs while Lemma is
-  not in use.
+  not in use. At session start, `scripts/check-uv` warns when `uv` is missing, and
+  `scripts/catch-up` tells the user about runs that ended with nobody following them.
 - `skills/lemma/SKILL.md`: how an agent should work with Lemma.
-- `server/`: the `lemma-mcp` server and the `lemma-wake` hook, in one Python package.
+- `skills/prove-paper/SKILL.md`: how an agent has Lemma prove a paper's result and review the
+  proof. It needs Lemma's `prove_paper` and `review_proof` workflows.
+- `server/`: the `lemma-mcp` server and the `lemma-wake` and `lemma-catch-up` hooks, in one
+  Python package.
+- `evals/`: requests that test when Claude offers Lemma, see [Test the wording](#test-the-wording).
 
 All file transfer goes through `server/src/lemma_mcp/client/files.py`.
+
+### Which runs the user still has to hear about
+
+The server records each run in `~/.lemma-mcp/watchers`, one file per session, with the project it
+started in and `told`: whether its end reached Claude or the user. `told` is set when
+`wait_for_result` or `get_result` returns the ended run, or once a hook has printed its line. The
+hook that waits on a run holds a lock on a `.watching` file of its own beside it for as long as it
+lives. Closing Claude Code ends that hook with SIGTERM; if Claude Code is killed the hook lives on
+until the run ends, then finds nobody to print to. Either way the lock goes and `told` stays false,
+so the next start in that project asks Lemma and tells the user once.
+
+`scripts/catch-up` runs at every start, so it starts Python only when a record says `"told": false`.
+It never opens a sign-in page, and says nothing when signed out or offline. It skips `claude -p` and
+Agent SDK scripts, where no user sees the line. A session Lemma does not find keeps its record, as
+it may belong to another account. Records nothing has touched for 30 days are removed
+when a run starts, and whenever `scripts/catch-up` does start Python.
 
 ## Develop
 
@@ -63,6 +84,42 @@ which still fails on any error. Remove `server/.venv` first if you ran `uv sync`
 agy plugin validate plugins/lemma
 agy plugin install /path/to/lemma-harness-plugins/plugins/lemma
 ```
+
+## Test the wording
+
+When Claude offers Lemma depends on the server's instructions, the tool descriptions and
+`SKILL.md`. After changing any of them, run the requests in `plugins/lemma/evals/cases.toml` from
+the repository root:
+
+```bash
+uv run --project plugins/lemma/server python plugins/lemma/evals/run.py --runs 1 --threshold 0
+```
+
+`run.py` tests a temporary copy of this checkout, with a stand-in for Lemma: no session starts and
+no Lemma credits are used. The runs do use your Claude account, about 5 USD for all requests once,
+so CI does not run them. Options go to
+[`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals), which needs Claude Code
+2.1.299 or later: older versions grade runs that ended on an API error. Results vary from run to
+run, so compare several:
+
+| `--tag` | What it tests | Expected with `--runs 5` |
+| --- | --- | --- |
+| `offer` | Claude offers Lemma before it starts a job that fits | `--threshold 0.8` |
+| `quiet` | Claude does not mention Lemma, or send it anything, for other requests | `--threshold 1` |
+| `consent` | Claude sends nothing to Lemma without a yes | `--threshold 1` |
+| `unattended` | Claude does the job itself when nobody can answer an offer | `--threshold 0.8` |
+| `ask` | Claude says what Lemma is good at | `--threshold 0.8` |
+| `files` | Claude names the files a run made | `--threshold 0.8` |
+
+Add `--max-cost-usd` to limit the cost and `-j 6` to run six at once.
+
+**Who runs them:** the author of a PR that changes the server's instructions, the tool descriptions
+or `SKILL.md` runs all groups with `--runs 5` and puts the scores in the PR description. The
+reviewer checks them against the table above. Whoever makes a release runs them again first, since
+a new Claude model or Claude Code version can change the results.
+
+CI comments on a PR that changes any of these texts, in any skill, to remind its author. It is only
+a reminder: it runs no evals and does not block merging.
 
 ## Environments
 

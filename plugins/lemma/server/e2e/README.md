@@ -15,11 +15,16 @@ uv run pytest e2e
   wake hook's matcher catches exactly the tools that start or wait on a run. The hook command
   is fed the event Claude Code sends after `create_conversation` and wakes Claude; it runs with
   a keyring that holds no Lemma token, so it never signs in.
+- `test_catch_up.py`: a real Claude Code starts a run, is closed or killed while it goes on, and is
+  opened again in the same project. The user sees the result at once, and not again at the start
+  after that. `stand_ins.py` plays both Lemma and Claude's model on this machine, so it needs the
+  `claude` CLI but no account, costs nothing and sends nothing to Lemma. Claude Code gets its own
+  home folder, so your settings and sign-ins are left alone. Needs `openssl`.
 
-Both run the plugin from a copy of this checkout without its `.venv`, so the server and hook
+All run the plugin from a copy of this checkout without its `.venv`, so the server and hook
 build the same environment a user gets, without the dev packages.
 
-CI runs both on every pull request (`.github/workflows/tests.yml`).
+CI runs them on every pull request (`.github/workflows/tests.yml`).
 
 ## Before a release, check by hand
 

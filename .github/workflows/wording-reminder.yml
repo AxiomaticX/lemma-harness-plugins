@@ -1,0 +1,69 @@
+name: Wording reminder
+
+# Asks the author to run the evals when a PR changes what Claude reads about Lemma. It only
+# informs: a step that breaks does not fail the check.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: wording-reminder-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      # The PR merged into its base, and the base itself as the first parent.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Compare the wording with the base branch
+        id: compare
+        continue-on-error: true
+        run: |
+          base="$RUNNER_TEMP/base"
+          git worktree add --detach "$base" HEAD^1
+          read_wording() {
+            uv run --frozen --no-dev --project "$1/plugins/lemma/server" \
+              python plugins/lemma/evals/wording.py read "$1/plugins/lemma"
+          }
+          read_wording "$base" > "$RUNNER_TEMP/base.json"
+          read_wording "$PWD" > "$RUNNER_TEMP/head.json"
+          uv run --frozen --no-dev --project plugins/lemma/server \
+            python plugins/lemma/evals/wording.py remind \
+            "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/reminder.md"
+          cat "$RUNNER_TEMP/reminder.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Post, update or remove the reminder
+        if: steps.compare.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- lemma-wording-reminder -->'
+          comments="repos/$GITHUB_REPOSITORY/issues"
+          old=$(gh api --paginate "$comments/$PR/comments" --jq ".[]
+            | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\")))
+            | .id" | head -n 1)
+          if [ ! -s "$RUNNER_TEMP/reminder.md" ]; then
+            [ -z "$old" ] || gh api -X DELETE "$comments/comments/$old"
+            exit 0
+          fi
+          { echo "$marker"; cat "$RUNNER_TEMP/reminder.md"; } > "$RUNNER_TEMP/comment.md"
+          if [ -n "$old" ]; then
+            post=(-X PATCH "$comments/comments/$old")
+          else
+            post=("$comments/$PR/comments")
+          fi
+          # A PR from a fork gets a token that cannot comment.
+          gh api "${post[@]}" -F "body=@$RUNNER_TEMP/comment.md" --silent ||
+            echo "::warning title=Run the evals::This PR changes what Claude reads about Lemma. Please run the evals and add the scores to the PR description. The commands are in this run's summary."

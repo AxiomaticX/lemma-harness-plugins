@@ -1,0 +1,10 @@
+#!/bin/sh
+# At session start, tell the user about Lemma runs that ended with nobody following them.
+# Starting uv takes a moment, so do it only when a record says a run is still untold.
+root="${LEMMA_DATA_DIR:-$HOME/.lemma-mcp}"
+grep -qs '"told": false' "$root"/watchers/*.json "$root"/environments/*/watchers/*.json || exit 0
+# In `claude -p` (sdk-cli) and Agent SDK scripts (sdk-ts, sdk-py) no user sees the line, so leave
+# the run for a start where one does.
+case "$CLAUDE_CODE_ENTRYPOINT" in sdk-*) exit 0 ;; esac
+command -v uv >/dev/null 2>&1 || exit 0  # check-uv says so
+exec uv run --frozen --no-dev --quiet --project "$(dirname "$0")/../server" lemma-catch-up

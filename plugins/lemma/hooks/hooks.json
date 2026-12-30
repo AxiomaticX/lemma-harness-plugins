@@ -1,5 +1,5 @@
 {
-  "description": "Checks that uv is available at session start and wakes Claude when a Lemma run ends.",
+  "description": "Checks that uv is available and tells of Lemma runs that ended unheard at session start, and wakes Claude when a Lemma run ends.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,16 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/check-uv\"",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/catch-up\"",
+            "timeout": 60
           }
         ]
       }
