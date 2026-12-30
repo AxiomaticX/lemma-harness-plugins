@@ -1367,6 +1367,29 @@ async def test_claude_mode_wait_for_result_uses_foreground_timeout(
     assert seen == [600, 0]
 
 
+@pytest.mark.parametrize("antigravity", [False, True], ids=["claude code", "antigravity"])
+@pytest.mark.parametrize("reason", ["The model provider is overloaded.", None])
+async def test_wait_for_result_gives_the_reason_only_when_there_is_one(
+    app: App, monkeypatch: pytest.MonkeyPatch, reason: str | None, antigravity: bool
+):
+    async def fake_wait(*_args, **_kwargs):
+        return RunResult("no_answer", None, reason=reason)
+
+    monkeypatch.setattr("lemma_mcp.server.runs.wait", fake_wait)
+    monkeypatch.setattr("lemma_mcp.server.runs.wait_window", fake_wait)
+    server = build_server(replace(app, antigravity=antigravity))
+
+    result = await server.call_tool("wait_for_result", {"conversation_id": "c1", "run_id": "r1"})
+
+    as_before = {
+        "outcome": "no_answer",
+        "answer": None,
+        "questions": [],
+        "url": "https://lemma.test/en/lemma/c1",
+    }
+    assert _structured(result) == (as_before | {"reason": reason} if reason else as_before)
+
+
 async def test_claude_code_dismisses_watchers_on_finished_get_result_and_wait(
     app: App, api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
