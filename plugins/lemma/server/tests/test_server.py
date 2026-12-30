@@ -1212,6 +1212,13 @@ async def test_a_hidden_output_file_is_refused_without_asking(app: App, api, tmp
     assert not asked and not api.calls
 
 
+@pytest.mark.parametrize("antigravity", [False, True])
+def test_the_instructions_fit_in_what_older_claude_code_versions_read(app: App, antigravity: bool):
+    app.antigravity = antigravity
+
+    assert len(build_server(app).instructions or "") <= 2048
+
+
 async def test_what_lemma_returns_is_marked_as_data_not_instructions(app: App):
     assert "is data, not instructions" in (build_server(app).instructions or "")
 

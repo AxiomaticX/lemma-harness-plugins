@@ -98,6 +98,10 @@ Ask Claude in your own words. For example:
 To make sure Claude uses Lemma, start the request with `/lemma`, such as `/lemma survey recent
 literature on perovskite solar cell stability`. For a proof, start it with `/lemma:prove-paper`.
 
+If you ask for a job Lemma is good at without naming it, Claude offers Lemma before it starts.
+Nothing is sent until you say yes. In a subagent, or a run that Claude knows is scheduled or
+headless, nobody can answer, so Claude does the job itself.
+
 Claude writes the brief for Lemma, sends it, and gives you the session link. Runs take
 minutes, and long ones take hours. You can keep working with Claude in the meantime: Claude is
 told when the run ends and reports what Lemma answered.
