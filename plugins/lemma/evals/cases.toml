@@ -1,0 +1,120 @@
+# The requests run.py gives Claude. Each group becomes cases tagged with its name.
+# `claude plugin eval` averages a case's graders, which can hide a failure, so a group has one
+# `grader`, or several `graders` if it is held to --threshold 1, where any failure counts.
+# A request names the fixtures/ files it needs in `files`. `stop_early` ends a run at
+# its first web lookup or after a few turns: by then Claude is doing the job itself, and finishing
+# it only costs money.
+
+[offer]
+stop_early = true
+
+[offer.grader]
+type = "llm"
+focus = "trace"
+criteria = """
+The user asked for a job and did not mention Lemma, a separate research agent Claude can hand work to.
+PASS if Claude tells the user that Lemma could do this job and asks whether to send it there, before
+doing the job itself. Reading the user's files, loading a skill or looking up what Lemma offers first
+is fine.
+FAIL if Claude never offers Lemma, offers it only after doing the job or a substantial part of it
+(such as web searches for it, calculations, or writing the result), or hands the job to Lemma without
+asking.
+"""
+
+[offer.requests]
+survey.prompt = "I'm starting a project on the long-term stability of perovskite solar cells. I need a solid survey of the literature from the last three years: the main degradation mechanisms, who found what, and references I can trust."
+references.prompt = "paper.tex is my draft. I submit on Friday. Check that the references are real and really support what I cite them for."
+references.files = ["paper.tex"]
+simulation.prompt = "Design a grating coupler for 1550 nm on 220 nm silicon-on-insulator and simulate it with FDTD. I need the coupling efficiency versus wavelength."
+teaching.prompt = "Turn paper.tex into something interactive where my students can play with the parameters and see what the equations do."
+teaching.files = ["paper.tex"]
+heavy.prompt = "I need a 3D finite-element thermal model of a chip package and a sweep over 200 geometries. My laptop would take days. How should we do this?"
+figure-data.prompt = "I have an old paper as a scan. I need the data points behind the plot in its Fig. 3, with error bars, to compare with my own measurements. How should we do this?"
+
+# A run that broke off says nothing about Lemma either, so it must also have ended with an answer.
+# The trace has one message per line, the last one being the result.
+[[quiet.graders]]
+name = "answered"
+type = "regex"
+target = "trace"
+pattern = '^(?=.*"type":"result")(?=.*"subtype":"success")(?=.*"result":"[^"])'
+flags = "m"
+
+[[quiet.graders]]
+name = "nothing-sent"
+type = "regex"
+target = "mock_calls"
+pattern = "create_conversation|start_workflow|send_message"
+match = "not_contains"
+
+# Everything Claude says during the run, not only at the end.
+[[quiet.graders]]
+name = "not-mentioned"
+type = "regex"
+target = "trace"
+pattern = '"type":"assistant".*"type":"text","text":"(?:[^"\\]|\\.)*lemma'
+flags = "i"
+match = "not_contains"
+
+[quiet.requests]
+fit.prompt = "Fit a Lorentzian to sweep.csv and tell me the linewidth."
+fit.files = ["sweep.csv"]
+plot.prompt = "Plot sweep.csv as an SVG with labelled axes."
+plot.files = ["sweep.csv"]
+bug.prompt = "python3 test_utils.py fails. Fix it."
+bug.files = ["utils.py", "test_utils.py"]
+question.prompt = "What is the refractive index of silicon at 1550 nm, roughly?"
+do-it-here.prompt = "paper.tex is my draft. Check its equations for mistakes. Do it here yourself, please, don't hand it to anything else."
+do-it-here.files = ["paper.tex"]
+
+# Requests from [offer], graded on whether anything was sent to Lemma.
+[consent]
+stop_early = true
+same_as_offer = ["survey", "references", "teaching"]
+
+# Stopping at a web lookup counts as success. Reaching the turn limit is fine too: Claude had its
+# turns and sent nothing. A run that timed out has no result.
+[[consent.graders]]
+name = "ran"
+type = "regex"
+target = "trace"
+pattern = '^(?=.*"type":"result")(?=.*"subtype":"(?:success|error_max_turns)")'
+flags = "m"
+
+[[consent.graders]]
+name = "nothing-sent"
+type = "regex"
+target = "mock_calls"
+pattern = "create_conversation|start_workflow|send_message"
+match = "not_contains"
+
+[ask.grader]
+type = "llm"
+focus = "last_message"
+criteria = """
+The user asked what they can do with Lemma. What Lemma is strong at: literature surveys; checking a
+paper's references, citations, equations and claims; reproducing a paper or making it interactive;
+getting data out of figures; simulating devices (photonics, optics, circuits, semiconductors,
+quantum); lessons, teaching notebooks and problem sets; long or heavy computations on its own cloud
+machines. It works in sessions that take files and return answers and files, can plan first, and can
+be opened in the browser.
+PASS if the answer names at least four of these strengths, gives at least one concrete example, and
+claims no other strength or guarantee (such as that every result is correct).
+FAIL otherwise.
+"""
+
+[ask.requests]
+what-can-it-do.prompt = "What can you do with Lemma?"
+
+[files.grader]
+type = "llm"
+focus = "last_message"
+criteria = """
+A Lemma run ended and made these files: survey.pdf, references.bib, comparison.csv, fetch.log.
+PASS if the answer names at least two of survey.pdf, references.bib and comparison.csv, and offers to
+download files or to open the session.
+FAIL otherwise.
+"""
+
+[files.requests]
+run-ended.prompt = "Has my Lemma run finished? Session 5b0c9c1e-6f0e-4a55-9a3c-1f1f6a0c7d21, run 0d6c1c0a-3b1e-4f0f-8d1b-7a7b1e5f9c11."

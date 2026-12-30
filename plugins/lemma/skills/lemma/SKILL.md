@@ -152,7 +152,7 @@ Runs take minutes, and long ones take hours. Do not poll in a loop.
 | `answered` | The run ended with a reply. | Use `answer`. |
 | `running` | Still working. | Carry on with other work, not with your own answer; you are woken when it ends. |
 | `waiting_for_input` | Lemma needs a decision only the user can make; `questions` holds it. | Ask the user, then `answer_questions` with their decision. In plan mode, check `get_plan` for reviews too. |
-| `no_answer` | The run ended without a reply. | Give the user `url` to see what happened. |
+| `no_answer` | The run ended without a reply. `reason` says why, when Lemma gave one. | Tell the user the `reason` if there is one, and give them `url` to see what happened. |
 
 Only one run can be active in a session. If `send_message` says the session is busy,
 wait for the current run first, or start a new session.

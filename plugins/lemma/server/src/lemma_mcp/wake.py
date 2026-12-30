@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -249,11 +250,16 @@ def _structured(response: Any) -> dict[str, Any]:
     return {}
 
 
-def finished_line(conversation_id: str, run_id: str, outcome: str) -> str:
-    return (
+def finished_line(
+    conversation_id: str, run_id: str, outcome: str, reason: str | None = None
+) -> str:
+    line = (
         f"Lemma run {run_id} in session {conversation_id} finished: {outcome}. "
         "Read it with get_result."
     )
+    # Quoted, so Lemma's text cannot be read as part of this line, and escaped to ASCII, so
+    # printing it cannot fail on a stdout that is not UTF-8 (Windows) and lose the wake-up.
+    return f"{line} Lemma's reason: {json.dumps(reason)}" if reason else line
 
 
 def still_running_line(conversation_id: str, run_id: str, seconds: float) -> str:
@@ -334,14 +340,14 @@ async def follow(
         if dismissed():
             return None
         if now is not None and now.outcome != RUNNING:
-            ended = now
+            ended = now.with_reason(ended.reason if ended is not None else None)
     if ended is None:
         return stopped_line(conversation_id, run_id, failure)
     if ended.outcome != RUNNING:
         if watchers is not None:
             with contextlib.suppress(OSError):  # Claude still has to be woken
                 mark_done(watchers, conversation_id, run_id, told=False)
-        return finished_line(conversation_id, run_id, ended.outcome)
+        return finished_line(conversation_id, run_id, ended.outcome, ended.reason)
     return still_running_line(conversation_id, run_id, window)
 
 
@@ -370,6 +376,9 @@ def tell(
 
 
 def main() -> None:
+    # Lemma's error text can hold any character, and a print that fails loses the wake-up.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
     found = hook_run(json.load(sys.stdin))
     if found is None:
         return
