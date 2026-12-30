@@ -19,5 +19,26 @@
     "audience": "https://api.demo.axiomatic-ai.com",
     "api_url": "https://api.demo.axiomatic-ai.com",
     "web_url": "https://demo.axiomatic-ai.com"
+  },
+  "tin-duck": {
+    "domain": "tin-duck-production.us.auth0.com",
+    "client_id": "wK0G15OUVbYThYlUL1SS0svXEsj75PLZ",
+    "audience": "http://api.internal.axiomatic-ai.com",
+    "api_url": "https://api.advancedio.axiomatic-ai.com",
+    "web_url": "https://advancedio.axiomatic-ai.com"
+  },
+  "toppan": {
+    "domain": "toppan.jp.auth0.com",
+    "client_id": "swjpAb1vGfehMtPGZ3NbzEiwOTnZV9Iy",
+    "audience": "http://api.internal.axiomatic-ai.com",
+    "api_url": "https://api.toppan.axiomatic-ai.com",
+    "web_url": "https://toppan.axiomatic-ai.com"
+  },
+  "resonac": {
+    "domain": "resonac.jp.auth0.com",
+    "client_id": "dFBpCdMme0k9duY2k8acyOZ7BNTw531W",
+    "audience": "http://api.internal.axiomatic-ai.com",
+    "api_url": "https://api.resonac.axiomatic-ai.com",
+    "web_url": "https://resonac.axiomatic-ai.com"
   }
 }
