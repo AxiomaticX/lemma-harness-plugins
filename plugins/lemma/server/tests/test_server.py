@@ -1881,7 +1881,7 @@ def test_check_uv_stays_quiet_when_uv_is_on_path_and_warns_when_missing(tmp_path
 def test_session_start_hook_points_to_executable_check_uv():
     plugin = Path(__file__).parents[2]
     hooks = json.loads((plugin / "hooks" / "hooks.json").read_text())
-    (entry,) = hooks["hooks"]["SessionStart"]
+    entry, _catch_up = hooks["hooks"]["SessionStart"]
     (hook,) = entry["hooks"]
     assert hook["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/check-uv"'
     assert os.access(plugin / "scripts" / "check-uv", os.X_OK)
