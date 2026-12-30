@@ -1,5 +1,7 @@
 import asyncio
+import io
 import json
+import sys
 
 import httpx
 import pytest
@@ -81,6 +83,38 @@ async def test_a_run_that_ends_wakes_claude_with_its_outcome(monkeypatch):
     monkeypatch.setattr(wake, "wait", fake_wait)
 
     assert await wake.follow(None, "c1", "r1", 3600) == wake.finished_line("c1", "r1", "answered")
+
+
+async def test_a_run_that_failed_wakes_claude_with_lemmas_reason_quoted(monkeypatch):
+    async def fake_wait(*_args):
+        return RunResult("no_answer", None, reason='The model is "overloaded".')
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+
+    assert await wake.follow(None, "c1", "r1", 3600) == (
+        "Lemma run r1 in session c1 finished: no_answer. Read it with get_result. "
+        'Lemma\'s reason: "The model is \\"overloaded\\"."'
+    )
+
+
+def test_a_reason_in_any_script_prints_on_any_stdout():
+    reason = "λ ≤ 5 模型…"
+
+    line = wake.finished_line("c1", "r1", "no_answer", reason)
+
+    assert line.isascii()
+    assert json.loads(line.split("Lemma's reason: ")[1]) == reason
+
+
+async def test_a_run_that_ended_without_a_reason_wakes_claude_as_before(monkeypatch):
+    async def fake_wait(*_args):
+        return RunResult("no_answer", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+
+    assert await wake.follow(None, "c1", "r1", 3600) == (
+        "Lemma run r1 in session c1 finished: no_answer. Read it with get_result."
+    )
 
 
 async def test_a_run_still_going_at_the_end_of_the_window_says_so(monkeypatch):
@@ -345,6 +379,26 @@ async def test_a_held_watcher_reads_the_run_again_before_it_calls_it_still_runni
     assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) is None
 
 
+async def test_a_held_watcher_that_reads_the_run_again_keeps_the_reason(
+    monkeypatch, tmp_path, fast_hold
+):
+    async def fake_wait(*_args):
+        wake.hold(tmp_path, "c1", "r1", 600)
+        _later(wake.release, tmp_path, "c1", "r1")
+        return RunResult("running", None, reason="overloaded")
+
+    async def failed_meanwhile(*_args):
+        return RunResult("no_answer", None)
+
+    monkeypatch.setattr(wake, "wait", fake_wait)
+    monkeypatch.setattr(wake, "result", failed_meanwhile)
+    wake.track_started(tmp_path, "c1", "r1")
+
+    assert await wake.follow(None, "c1", "r1", 0.01, watchers=tmp_path) == wake.finished_line(
+        "c1", "r1", "no_answer", "overloaded"
+    )
+
+
 async def test_a_held_watcher_that_failed_announces_a_run_that_finished_meanwhile(
     monkeypatch, tmp_path, fast_hold
 ):
@@ -425,3 +479,22 @@ def test_holding_keeps_the_watcher_and_leaves_other_runs_alone(tmp_path):
     wake.release(tmp_path, "c1", "r2")
     assert not wake.is_held(tmp_path, "c1", "r2")
     assert wake.is_current(tmp_path, "c1", "r2", "w2")
+
+
+def test_a_stopped_wait_wakes_claude_on_a_stdout_that_is_not_utf8(monkeypatch):
+    why = "Lemma returned an error: λ ≤ 5 模型"
+    event = _event({}, {"conversation_id": "c1", "run_id": "r1"})
+    out = io.BytesIO()
+
+    async def stopped(*_args, **_kwargs):
+        return wake.stopped_line("c1", "r1", why)
+
+    monkeypatch.setattr(wake, "follow", stopped)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out, encoding="cp1252"))
+
+    with pytest.raises(SystemExit) as exited:
+        wake.main()
+
+    assert exited.value.code == wake.WAKE_CLAUDE
+    assert out.getvalue().decode("utf-8").strip() == wake.stopped_line("c1", "r1", why)
